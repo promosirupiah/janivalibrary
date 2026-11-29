@@ -165,4 +165,9 @@ function _remove_script_version( $src ){
 }
 add_filter( 'script_loader_src', '_remove_script_version', 15, 1 );
 add_filter( 'style_loader_src', '_remove_script_version', 15, 1 );
+
+// Enable Excerpt for Pages
+add_action('init', function() {
+    add_post_type_support('page', 'excerpt');
+});
 ?>
