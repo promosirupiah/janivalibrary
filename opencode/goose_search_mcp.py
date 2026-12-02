@@ -15,6 +15,9 @@ Komentar konfigurasi:
   tanpa key tetap memiliki batas pemakaian/rate limit.
 - Mode auto mendahulukan provider gratis/free-tier, tetapi beberapa free-tier
   memerlukan akun dan kuota dapat habis. Cek catatan harga sebelum volume besar.
+- Default OpenRouter memakai model `openrouter/free` (token $0) + Parallel Turbo
+  (sekitar $0.001 per request search). Atur OPENROUTER_SEARCH_MODEL/ENGINE/MODE
+  di .env untuk mengganti default; konfigurasi .env lama tetap memiliki prioritas.
 
 Persyaratan Python dan versi paket:
 - Python 3.10 atau lebih baru (disarankan Python 3.11/3.12).
@@ -863,6 +866,7 @@ def openrouter_usage_cost_note(
     mode: str,
     citation_count: int,
     max_results: int,
+    requested_model: str = "",
 ) -> str:
     """Summarize observed search usage and an explicitly limited cost estimate."""
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
@@ -907,7 +911,10 @@ def openrouter_usage_cost_note(
 
     if input_tokens is not None or output_tokens is not None:
         lines.append(f"- Pemakaian token model: input {input_tokens if input_tokens is not None else '?'}; output {output_tokens if output_tokens is not None else '?'}.")
-    lines.append("- Biaya token model tidak termasuk estimasi di atas dan tetap ditagihkan terpisah sesuai harga model.")
+    if requested_model.lower() == "openrouter/free":
+        lines.append("- Biaya token model: $0 untuk Free Models Router; biaya web-search tetap berlaku sesuai engine di atas.")
+    else:
+        lines.append("- Biaya token model tidak termasuk estimasi di atas dan ditagihkan terpisah sesuai harga model.")
     return "\n".join(lines)
 
 
@@ -938,6 +945,8 @@ def pricing_overview() -> str:
         "- OpenRouter Parallel: $0.001/request (turbo/fast) atau $0.005/request (basic/advanced); biaya hasil tambahan dapat berlaku.",
         "- OpenRouter Perplexity: $0.005/request.",
         "- OpenRouter Firecrawl: cek tarif tool OpenRouter; berbeda dari Firecrawl Direct API.",
+        "- OpenRouter Free Models Router (`openrouter/free`): token model $0; model dipilih otomatis, ketersediaan dan rate-limit dapat berubah.",
+        "- OpenRouter default hemat: Parallel Turbo $0.001/request + openrouter/free $0 token model. Hasil lebih dari 10 dapat menambah biaya search.",
         "- OpenRouter Native/Auto: tarif dapat mengikuti provider/model yang dipilih; token model juga ditagih terpisah.",
         "PENTING: kuota gratis tidak sama dengan akses tanpa batas. Pantau usage, set spending limit, dan periksa saldo vendor.",
         "Sumber utama: https://exa.ai/pricing | https://www.firecrawl.dev/pricing | https://brave.com/search/api/",
@@ -1032,8 +1041,16 @@ def search_openrouter_annotations(data: dict[str, Any]) -> tuple[str, list[dict[
 async def search_openrouter(query: str, max_results: int) -> str:
     """Search using OpenRouter's agentic web-search server tool.
 
-    Optional .env settings:
-      OPENROUTER_SEARCH_MODEL=openai/gpt-5.2
+    Default hemat biaya (bisa diganti melalui .env):
+      OPENROUTER_SEARCH_MODEL=openrouter/free
+          Router memilih model gratis yang mendukung fitur request, termasuk tool calling.
+          Model aktual dapat berubah; gratis tidak berarti tanpa rate-limit.
+      OPENROUTER_SEARCH_ENGINE=parallel
+      OPENROUTER_SEARCH_MODE=turbo
+          Parallel Turbo sekitar $0.001/request (biaya search terpisah dari biaya model).
+
+    Override .env:
+      OPENROUTER_SEARCH_MODEL=provider/model-id
       OPENROUTER_SEARCH_ENGINE=auto|native|exa|firecrawl|parallel|perplexity
       OPENROUTER_SEARCH_MODE=fast|auto|deep-lite|basic|advanced|turbo
       OPENROUTER_SEARCH_CONTEXT_SIZE=low|medium|high
@@ -1048,8 +1065,13 @@ async def search_openrouter(query: str, max_results: int) -> str:
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY belum diatur")
 
-    model = env("OPENROUTER_SEARCH_MODEL", "openai/gpt-5.2")
-    engine = env("OPENROUTER_SEARCH_ENGINE", "auto").lower()
+    # DEFAULT TERMURAH:
+    # - openrouter/free: token model $0; OpenRouter memilih model gratis secara dinamis.
+    # - parallel + turbo: biaya web search sekitar $0.001/request.
+    # Nilai pada file .env tetap mengalahkan default ini. Hapus/ubah nilai lama
+    # OPENROUTER_SEARCH_MODEL=openai/gpt-5.2 jika masih tertulis di .env.
+    model = env("OPENROUTER_SEARCH_MODEL", "openrouter/free")
+    engine = env("OPENROUTER_SEARCH_ENGINE", "parallel").lower()
     valid_engines = {"auto", "native", "exa", "firecrawl", "parallel", "perplexity"}
     if engine not in valid_engines:
         raise RuntimeError(
@@ -1065,8 +1087,10 @@ async def search_openrouter(query: str, max_results: int) -> str:
         "search_context_size": env("OPENROUTER_SEARCH_CONTEXT_SIZE", "medium").lower(),
     }
 
-    # `mode` is engine-specific. Leave it omitted unless explicitly configured.
-    mode = env("OPENROUTER_SEARCH_MODE")
+    # Parallel memakai Turbo secara default agar biaya search paling rendah.
+    # Jika engine diganti di .env, mode tidak dipaksakan kecuali dikonfigurasi.
+    default_mode = "turbo" if engine == "parallel" else ""
+    mode = env("OPENROUTER_SEARCH_MODE", default_mode)
     if mode:
         parameters["mode"] = mode.lower()
 
@@ -1146,8 +1170,14 @@ async def search_openrouter(query: str, max_results: int) -> str:
         answer=answer,
         max_results=requested_results,
     )
+    if model.lower() == "openrouter/free":
+        routed_model = safe_text(data.get("model")) or "model gratis yang tersedia"
+        rendered += f"\n\nModel gratis yang dipilih OpenRouter: {routed_model}."
+
     if env("OPENROUTER_SHOW_COST", "true").lower() in {"1", "true", "yes", "on"}:
-        cost_note = openrouter_usage_cost_note(data, engine, mode, len(citation_rows), requested_results)
+        cost_note = openrouter_usage_cost_note(
+            data, engine, mode, len(citation_rows), requested_results, requested_model=model
+        )
         rendered += "\n\n" + cost_note
     return rendered
 
