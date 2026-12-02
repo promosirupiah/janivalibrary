@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "C:/Users/Madx-Asus/.config/opencode/plugins/novita-search"
+  ],
+  "websearch": {
+    "provider": "novita-exa"
+  }
+}
