@@ -7,6 +7,7 @@ MODES:
   - chat: LLM chat using KIE vendor protocols (OpenAI Chat, OpenAI Responses,
     or Anthropic Messages).
   - mcp: MCP STDIO server for Goose, OpenCode, and other MCP clients.
+  - Local vision: send one local image or a folder of images to a vision-capable chat model.
 
 QUICK START:
   python -m pip install requests
@@ -30,6 +31,10 @@ LLM EXAMPLES:
   python kie.py --chat --model gemini-3-8-flash-openai --prompt "Halo" --stream
   python kie.py --pricing
   python kie.py --list-chat-models
+  # Read a single local photo using a vision-capable KIE chat model:
+  python kie.py --chat --model gpt-6-astra --image "D:/photos/item.jpg" --prompt "Describe this photo"
+  # Read images in a folder sequentially (50 max by default):
+  python kie.py --chat --model gpt-6-astra --folder "D:/photos" --recursive --prompt "Describe this photo"
 
 MCP:
   python kie.py --mcp
@@ -79,6 +84,7 @@ PRICING NOTES:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import mimetypes
 import os
@@ -138,6 +144,169 @@ GPT26_ECONOMY_ASPECTS = ["auto", "1:1", "16:9", "9:16", "3:2", "2:3", "21:9", "4
 
 class KieError(RuntimeError):
     pass
+
+# ---------------------------------------------------------------------------
+# Local image input for vision-capable chat models.
+# Images are read only when --image/--folder or a corresponding MCP tool is
+# explicitly called. Folder processing is sequential (one image per request)
+# to avoid unexpectedly large payloads and context/cost spikes.
+# ---------------------------------------------------------------------------
+IMAGE_EXTENSIONS_DEFAULT = ".jpg,.jpeg,.png,.webp,.gif"
+MAX_LOCAL_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MiB per image; provider limits may be lower.
+MAX_FOLDER_IMAGES_DEFAULT = 50           # Safety cap; increase explicitly when needed.
+ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+def parse_image_extensions(value: str = IMAGE_EXTENSIONS_DEFAULT) -> set[str]:
+    extensions = set()
+    for raw in (value or IMAGE_EXTENSIONS_DEFAULT).split(","):
+        ext = raw.strip().lower()
+        if not ext:
+            continue
+        extensions.add(ext if ext.startswith(".") else f".{ext}")
+    if not extensions:
+        raise KieError("Daftar ekstensi gambar kosong.")
+    return extensions
+
+
+def collect_local_images(
+    image_paths: list[str] | None = None,
+    folder: str = "",
+    recursive: bool = False,
+    extensions: str = IMAGE_EXTENSIONS_DEFAULT,
+    max_images: int = MAX_FOLDER_IMAGES_DEFAULT,
+) -> list[Path]:
+    """Validate explicit image paths and/or enumerate a folder deterministically."""
+    allowed = parse_image_extensions(extensions)
+    found: list[Path] = []
+    for raw_path in image_paths or []:
+        path = Path(raw_path).expanduser()
+        if not path.is_file():
+            raise KieError(f"File gambar tidak ditemukan: {path}")
+        if path.suffix.lower() not in allowed:
+            raise KieError(f"Ekstensi gambar tidak didukung: {path.name} (diizinkan: {', '.join(sorted(allowed))})")
+        found.append(path.resolve())
+
+    if folder:
+        root = Path(folder).expanduser()
+        if not root.exists() or not root.is_dir():
+            raise KieError(f"Folder gambar tidak ditemukan/bukan direktori: {root}")
+        iterator = root.rglob("*") if recursive else root.glob("*")
+        found.extend(p.resolve() for p in iterator if p.is_file() and p.suffix.lower() in allowed)
+
+    # De-duplicate overlapping --image and --folder inputs, retaining sorted order.
+    unique = {str(p): p for p in found}
+    result = [unique[k] for k in sorted(unique, key=lambda x: x.lower())]
+    if not result:
+        raise KieError("Tidak ada foto yang cocok. Ekstensi yang didukung: " + ", ".join(sorted(allowed)))
+    if max_images < 1:
+        raise KieError("max_images minimal 1.")
+    if len(result) > max_images:
+        raise KieError(
+            f"Ditemukan {len(result)} gambar, melewati batas max_images={max_images}. "
+            "Naikkan --max-images secara eksplisit atau bagi folder menjadi beberapa batch."
+        )
+    return result
+
+
+def read_local_image(path: str | Path, max_bytes: int = MAX_LOCAL_IMAGE_BYTES) -> dict[str, str]:
+    """Return a Base64 data URL and metadata for one local image."""
+    import base64
+
+    file_path = Path(path).expanduser()
+    if not file_path.is_file():
+        raise KieError(f"File gambar tidak ditemukan: {file_path}")
+    size = file_path.stat().st_size
+    if size <= 0:
+        raise KieError(f"File gambar kosong: {file_path}")
+    if size > max_bytes:
+        raise KieError(
+            f"Gambar {file_path.name} berukuran {size / (1024 * 1024):.1f} MiB; "
+            f"batas script {max_bytes / (1024 * 1024):.0f} MiB. Resize/kompresi gambar terlebih dahulu."
+        )
+    mime = mimetypes.guess_type(file_path.name)[0] or ""
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in ALLOWED_IMAGE_MIME_TYPES:
+        raise KieError(f"Format gambar {mime or file_path.suffix} tidak didukung: {file_path}")
+    encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+    return {
+        "path": str(file_path.resolve()),
+        "media_type": mime,
+        "base64": encoded,
+        "data_url": f"data:{mime};base64,{encoded}",
+        "size_bytes": str(size),
+    }
+
+
+def save_image_analysis(results: list[dict[str, str]], output_path: str = "") -> str:
+    """Save per-image results to JSON or CSV; return the exact saved path."""
+    if not output_path:
+        return ""
+    import csv
+
+    target = Path(output_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    suffix = target.suffix.lower()
+    if suffix == ".csv":
+        with target.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image", "model", "answer", "usage"])
+            writer.writeheader()
+            writer.writerows(results)
+    else:
+        if suffix not in {".json", ".jsn"}:
+            raise KieError("--analysis-output harus berakhiran .json atau .csv.")
+        target.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(target.resolve())
+
+
+def attach_local_image_to_messages(
+    messages: list[dict[str, Any]],
+    image_path: str | Path,
+    protocol: str = "openai-chat",
+    image_detail: str = "auto",
+) -> list[dict[str, Any]]:
+    """Append one image to the final user message using the selected vendor schema."""
+    import copy
+
+    result = copy.deepcopy(messages)
+    image = read_local_image(image_path)
+    user_index = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "user"), None)
+    if user_index is None:
+        result.append({"role": "user", "content": "Please analyze this image."})
+        user_index = len(result) - 1
+
+    message = result[user_index]
+    content = message.get("content", "")
+    if isinstance(content, str):
+        if protocol == "openai-responses":
+            content = [{"type": "input_text", "text": content}] if content else []
+        elif protocol == "anthropic":
+            content = [{"type": "text", "text": content}] if content else []
+        else:
+            content = [{"type": "text", "text": content}] if content else []
+    elif not isinstance(content, list):
+        raise KieError("Content pesan user harus string atau array content untuk input gambar.")
+
+    if protocol == "openai-responses":
+        content.append({"type": "input_image", "image_url": image["data_url"], "detail": image_detail})
+    elif protocol == "anthropic":
+        # Claude Messages uses base64 source blocks instead of OpenAI image_url.
+        if int(image["size_bytes"]) > 5 * 1024 * 1024:
+            raise KieError("Untuk protokol Anthropic, batasi tiap gambar hingga 5 MiB; kompresi gambar terlebih dahulu.")
+        content.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": image["media_type"], "data": image["base64"]},
+        })
+    elif protocol == "openai-chat":
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": image["data_url"], "detail": image_detail},
+        })
+    else:
+        raise KieError(f"Protocol tidak mendukung image input: {protocol}")
+    message["content"] = content
+    return result
 
 
 def log(message: str) -> None:
@@ -956,10 +1125,16 @@ def call_llm(
     reasoning_effort: str = "",
     timeout: int = 300,
     stream: bool = False,
+    image_paths: list[str] | None = None,
+    image_detail: str = "auto",
 ) -> tuple[str, dict[str, Any], str]:
-    """Call one of KIE's supported LLM wire protocols."""
+    """Call one of KIE's supported LLM wire protocols, optionally with local images."""
     selected_protocol, base = _normalise_protocol(model, protocol, base_url)
     clean_messages = [dict(m) for m in messages]
+    for image_path in image_paths or []:
+        clean_messages = attach_local_image_to_messages(
+            clean_messages, image_path, selected_protocol, image_detail
+        )
     # Remove system messages from message arrays for Responses/Anthropic, where
     # the preferred system channel is a separate top-level field.
     embedded_systems = [str(m.get("content", "")) for m in clean_messages if m.get("role") == "system"]
@@ -1041,6 +1216,48 @@ def call_llm(
         return answer, payload, selected_protocol
     except requests.RequestException as exc:
         raise KieError(f"Gagal menghubungi endpoint KIE LLM {url}: {exc}") from exc
+
+
+def analyze_local_images(
+    *,
+    key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    image_paths: list[Path],
+    system_prompt: str = "",
+    protocol: str = "auto",
+    base_url: str = "",
+    max_tokens: int = 4096,
+    temperature: float | None = None,
+    reasoning_effort: str = "",
+    timeout: int = 300,
+    stream: bool = False,
+    image_detail: str = "auto",
+    output_path: str = "",
+    verbose: bool = True,
+) -> list[dict[str, str]]:
+    """Analyze local photos one by one and optionally save JSON/CSV results."""
+    results: list[dict[str, str]] = []
+    for index, image_path in enumerate(image_paths, 1):
+        if verbose:
+            log(f"\n[{index}/{len(image_paths)}] Menganalisis: {image_path}")
+        answer, payload, selected_protocol = call_llm(
+            key=key, model=model, messages=messages, system_prompt=system_prompt,
+            protocol=protocol, base_url=base_url, max_tokens=max_tokens,
+            temperature=temperature, reasoning_effort=reasoning_effort,
+            timeout=timeout, stream=stream, image_paths=[str(image_path)],
+            image_detail=image_detail,
+        )
+        usage = _usage_text(payload, selected_protocol)
+        if verbose and not stream:
+            print(answer)
+        if verbose and usage:
+            print(usage)
+        results.append({"image": str(image_path), "model": model, "answer": answer, "usage": usage})
+    saved = save_image_analysis(results, output_path)
+    if saved and verbose:
+        log(f"Hasil analisis disimpan: {saved}")
+    return results
 
 
 def build_user_messages(args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -1160,6 +1377,66 @@ def run_mcp_server() -> None:
             return f"ERROR KIE chat: {exc}"
 
     @mcp.tool()
+    def kie_analyze_local_image(
+        model: str,
+        image_path: str,
+        prompt: str = "Jelaskan isi foto ini secara rinci.",
+        system_prompt: str = "",
+        protocol: str = "auto",
+        base_url: str = "",
+        max_tokens: int = 2048,
+        image_detail: str = "auto",
+    ) -> str:
+        """Read/analyze one image on the machine running this MCP server using a vision-capable KIE LLM."""
+        key = os.environ.get("KIE_API_KEY", "").strip()
+        if not key:
+            return "ERROR: KIE_API_KEY environment variable is not set."
+        try:
+            image = collect_local_images([image_path], max_images=1)[0]
+            answer, payload, selected_protocol = call_llm(
+                key=key, model=model, messages=[{"role": "user", "content": prompt}],
+                system_prompt=system_prompt, protocol=protocol, base_url=base_url,
+                max_tokens=max(1, min(131072, int(max_tokens))), timeout=300,
+                image_paths=[str(image)], image_detail=image_detail,
+            )
+            usage = _usage_text(payload, selected_protocol)
+            return f"Image: {image}\n\n{answer}" + (f"\n\n{usage}" if usage else "")
+        except Exception as exc:
+            return f"ERROR KIE image analysis: {exc}"
+
+    @mcp.tool()
+    def kie_analyze_local_folder(
+        model: str,
+        folder_path: str,
+        prompt: str = "Jelaskan isi foto ini secara rinci.",
+        recursive: bool = False,
+        max_images: int = 50,
+        extensions: str = IMAGE_EXTENSIONS_DEFAULT,
+        system_prompt: str = "",
+        protocol: str = "auto",
+        base_url: str = "",
+        max_tokens: int = 2048,
+        output_file: str = "",
+        image_detail: str = "auto",
+    ) -> str:
+        """Analyze each photo in a local folder sequentially; default safety cap is 50 images."""
+        key = os.environ.get("KIE_API_KEY", "").strip()
+        if not key:
+            return "ERROR: KIE_API_KEY environment variable is not set."
+        try:
+            paths = collect_local_images(folder=folder_path, recursive=recursive,
+                                         extensions=extensions, max_images=max_images)
+            results = analyze_local_images(
+                key=key, model=model, messages=[{"role": "user", "content": prompt}],
+                image_paths=paths, system_prompt=system_prompt, protocol=protocol,
+                base_url=base_url, max_tokens=max(1, min(131072, int(max_tokens))),
+                image_detail=image_detail, output_path=output_file, verbose=False,
+            )
+            return "\n\n".join(f"IMAGE: {r['image']}\n{r['answer']}" for r in results)
+        except Exception as exc:
+            return f"ERROR KIE folder analysis: {exc}"
+
+    @mcp.tool()
     def kie_generate_media(
         model: str,
         input_json: str,
@@ -1200,6 +1477,8 @@ def make_parser() -> argparse.ArgumentParser:
             "\nMODE CHAT:\n"
             '  python kie.py --chat --model gpt-5-2 --prompt "Halo"\n'
             '  python kie.py --chat --model claude-haiku-5-5 --prompt "Halo" --max-tokens 1200\n'
+            '  python kie.py --chat --model gpt-6-astra --image foto.jpg --prompt "Jelaskan foto ini"\n'
+            '  python kie.py --chat --model gpt-6-astra --folder foto/ --recursive --prompt "Jelaskan foto ini" --analysis-output hasil.csv\n'
             '  python kie.py --chat --model my-model --protocol openai-chat --base-url https://api.example.com/v1 --prompt "Halo"\n'
             "\nMODE MCP:\n"
             "  python kie.py --mcp\n"
@@ -1262,6 +1541,13 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stream", action="store_true", help="stream token LLM ke terminal (SSE)")
     parser.add_argument("--list-chat-models", action="store_true", help="list model LLM KIE beserta harga referensi")
     parser.add_argument("--pricing", action="store_true", help="tampilkan catatan harga LLM dan sumbernya")
+    parser.add_argument("--image", nargs="+", default=[], metavar="FILE", help="satu atau beberapa foto lokal untuk dianalisis dalam mode chat")
+    parser.add_argument("--folder", help="folder foto lokal untuk dianalisis satu per satu dalam mode chat")
+    parser.add_argument("--recursive", action="store_true", help="sertakan subfolder saat memakai --folder")
+    parser.add_argument("--image-extensions", default=IMAGE_EXTENSIONS_DEFAULT, help="ekstensi foto dipisah koma; default jpg,jpeg,png,webp,gif")
+    parser.add_argument("--max-images", type=int, default=MAX_FOLDER_IMAGES_DEFAULT, help="batas foto per proses folder; default 50")
+    parser.add_argument("--image-detail", choices=["auto", "low", "high"], default="auto", help="detail image untuk model yang mendukung")
+    parser.add_argument("--analysis-output", default="", help="simpan hasil analisis foto ke .json atau .csv")
     return parser
 
 
@@ -1300,6 +1586,27 @@ def main() -> int:
             if not args.model:
                 parser.error("mode chat membutuhkan --model MODEL_ID")
             messages = build_user_messages(args)
+            if args.image or args.folder:
+                image_paths = collect_local_images(
+                    image_paths=args.image, folder=args.folder or "", recursive=args.recursive,
+                    extensions=args.image_extensions, max_images=args.max_images,
+                )
+                results = analyze_local_images(
+                    key=key, model=args.model.strip(), messages=messages, image_paths=image_paths,
+                    system_prompt=args.system, protocol=args.protocol, base_url=args.base_url,
+                    max_tokens=max(1, min(131072, args.max_tokens)), temperature=args.temperature,
+                    reasoning_effort=args.reasoning_effort, timeout=args.timeout, stream=args.stream,
+                    image_detail=args.image_detail, output_path=args.analysis_output,
+                )
+                model_cfg = KIE_CHAT_MODELS.get(args.model.strip())
+                if model_cfg:
+                    print(
+                        f"\nTarif referensi: input ${model_cfg['input_price']:g}/1M, "
+                        f"output ${model_cfg['output_price']:g}/1M token (cek harga aktual di KIE pricing)."
+                    )
+                print(f"Selesai menganalisis {len(results)} foto secara berurutan.")
+                return 0
+
             answer, payload, selected_protocol = call_llm(
                 key=key,
                 model=args.model.strip(),

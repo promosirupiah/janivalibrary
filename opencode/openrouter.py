@@ -80,6 +80,10 @@ USAGE — CLI
     python openrouter.py --model glm-5-3-flash --prompt "Hello" --stream
     python openrouter.py --model openai/gpt-6.2-sol --prompt "Hello"
     python openrouter.py --live-models --query "glm"
+    # Analyze one local image (choose a vision-capable model):
+    python openrouter.py --model nemotron-3-5-super-vl-free --image "D:/photos/item.jpg" --prompt "Describe this photo"
+    # Analyze a folder sequentially and save results:
+    python openrouter.py --model gemini-4-argon --folder "D:/photos" --recursive --prompt "Describe this photo" --analysis-output results.csv
 
 USAGE — MCP STDIO
 -----------------
@@ -149,7 +153,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import sys
 from pathlib import Path
@@ -165,6 +171,169 @@ except ImportError:
 APP_NAME = "openrouter-llm"
 DEFAULT_TIMEOUT = float(os.getenv("OPENROUTER_TIMEOUT", "180"))
 MAX_MODEL_RESULTS = 100
+
+# ---------------------------------------------------------------------------
+# Local image input for vision-capable chat models.
+# Images are read only when --image/--folder or a corresponding MCP tool is
+# explicitly called. Folder processing is sequential (one image per request)
+# to avoid unexpectedly large payloads and context/cost spikes.
+# ---------------------------------------------------------------------------
+IMAGE_EXTENSIONS_DEFAULT = ".jpg,.jpeg,.png,.webp,.gif"
+MAX_LOCAL_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MiB per image; provider limits may be lower.
+MAX_FOLDER_IMAGES_DEFAULT = 50           # Safety cap; increase explicitly when needed.
+ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+def parse_image_extensions(value: str = IMAGE_EXTENSIONS_DEFAULT) -> set[str]:
+    extensions = set()
+    for raw in (value or IMAGE_EXTENSIONS_DEFAULT).split(","):
+        ext = raw.strip().lower()
+        if not ext:
+            continue
+        extensions.add(ext if ext.startswith(".") else f".{ext}")
+    if not extensions:
+        raise ValueError("Daftar ekstensi gambar kosong.")
+    return extensions
+
+
+def collect_local_images(
+    image_paths: list[str] | None = None,
+    folder: str = "",
+    recursive: bool = False,
+    extensions: str = IMAGE_EXTENSIONS_DEFAULT,
+    max_images: int = MAX_FOLDER_IMAGES_DEFAULT,
+) -> list[Path]:
+    """Validate explicit image paths and/or enumerate a folder deterministically."""
+    allowed = parse_image_extensions(extensions)
+    found: list[Path] = []
+    for raw_path in image_paths or []:
+        path = Path(raw_path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"File gambar tidak ditemukan: {path}")
+        if path.suffix.lower() not in allowed:
+            raise ValueError(f"Ekstensi gambar tidak didukung: {path.name} (diizinkan: {', '.join(sorted(allowed))})")
+        found.append(path.resolve())
+
+    if folder:
+        root = Path(folder).expanduser()
+        if not root.exists() or not root.is_dir():
+            raise NotADirectoryError(f"Folder gambar tidak ditemukan/bukan direktori: {root}")
+        iterator = root.rglob("*") if recursive else root.glob("*")
+        found.extend(p.resolve() for p in iterator if p.is_file() and p.suffix.lower() in allowed)
+
+    # De-duplicate overlapping --image and --folder inputs, retaining sorted order.
+    unique = {str(p): p for p in found}
+    result = [unique[k] for k in sorted(unique, key=lambda x: x.lower())]
+    if not result:
+        raise ValueError("Tidak ada foto yang cocok. Ekstensi yang didukung: " + ", ".join(sorted(allowed)))
+    if max_images < 1:
+        raise ValueError("max_images minimal 1.")
+    if len(result) > max_images:
+        raise ValueError(
+            f"Ditemukan {len(result)} gambar, melewati batas max_images={max_images}. "
+            "Naikkan --max-images secara eksplisit atau bagi folder menjadi beberapa batch."
+        )
+    return result
+
+
+def read_local_image(path: str | Path, max_bytes: int = MAX_LOCAL_IMAGE_BYTES) -> dict[str, str]:
+    """Return a Base64 data URL and metadata for one local image."""
+    import base64
+
+    file_path = Path(path).expanduser()
+    if not file_path.is_file():
+        raise FileNotFoundError(f"File gambar tidak ditemukan: {file_path}")
+    size = file_path.stat().st_size
+    if size <= 0:
+        raise ValueError(f"File gambar kosong: {file_path}")
+    if size > max_bytes:
+        raise ValueError(
+            f"Gambar {file_path.name} berukuran {size / (1024 * 1024):.1f} MiB; "
+            f"batas script {max_bytes / (1024 * 1024):.0f} MiB. Resize/kompresi gambar terlebih dahulu."
+        )
+    mime = mimetypes.guess_type(file_path.name)[0] or ""
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in ALLOWED_IMAGE_MIME_TYPES:
+        raise ValueError(f"Format gambar {mime or file_path.suffix} tidak didukung: {file_path}")
+    encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+    return {
+        "path": str(file_path.resolve()),
+        "media_type": mime,
+        "base64": encoded,
+        "data_url": f"data:{mime};base64,{encoded}",
+        "size_bytes": str(size),
+    }
+
+
+def save_image_analysis(results: list[dict[str, str]], output_path: str = "") -> str:
+    """Save per-image results to JSON or CSV; return the exact saved path."""
+    if not output_path:
+        return ""
+    import csv
+
+    target = Path(output_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    suffix = target.suffix.lower()
+    if suffix == ".csv":
+        with target.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image", "model", "answer", "usage"])
+            writer.writeheader()
+            writer.writerows(results)
+    else:
+        if suffix not in {".json", ".jsn"}:
+            raise ValueError("--analysis-output harus berakhiran .json atau .csv.")
+        target.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(target.resolve())
+
+
+def attach_local_image_to_messages(
+    messages: list[dict[str, Any]],
+    image_path: str | Path,
+    protocol: str = "openai-chat",
+    image_detail: str = "auto",
+) -> list[dict[str, Any]]:
+    """Append one image to the final user message using the selected vendor schema."""
+    import copy
+
+    result = copy.deepcopy(messages)
+    image = read_local_image(image_path)
+    user_index = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "user"), None)
+    if user_index is None:
+        result.append({"role": "user", "content": "Please analyze this image."})
+        user_index = len(result) - 1
+
+    message = result[user_index]
+    content = message.get("content", "")
+    if isinstance(content, str):
+        if protocol == "openai-responses":
+            content = [{"type": "input_text", "text": content}] if content else []
+        elif protocol == "anthropic":
+            content = [{"type": "text", "text": content}] if content else []
+        else:
+            content = [{"type": "text", "text": content}] if content else []
+    elif not isinstance(content, list):
+        raise ValueError("Content pesan user harus string atau array content untuk input gambar.")
+
+    if protocol == "openai-responses":
+        content.append({"type": "input_image", "image_url": image["data_url"], "detail": image_detail})
+    elif protocol == "anthropic":
+        # Claude Messages uses base64 source blocks instead of OpenAI image_url.
+        if int(image["size_bytes"]) > 5 * 1024 * 1024:
+            raise ValueError("Untuk protokol Anthropic, batasi tiap gambar hingga 5 MiB; kompresi gambar terlebih dahulu.")
+        content.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": image["media_type"], "data": image["base64"]},
+        })
+    elif protocol == "openai-chat":
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": image["data_url"], "detail": image_detail},
+        })
+    else:
+        raise ValueError(f"Protocol tidak mendukung image input: {protocol}")
+    message["content"] = content
+    return result
 
 # ---------------------------------------------------------------------------
 # FREE MODEL CATALOG — snapshot of OpenRouter's Free Models collection
@@ -692,15 +861,79 @@ async def openrouter_chat(
     stream: bool = False,
     reasoning_effort: str = "",
     extra_body_json: str = "",
+    image_paths: list[str] | None = None,
+    image_detail: str = "auto",
 ) -> str:
-    """Call OpenRouter Chat Completions. Supply prompt OR messages_json."""
+    """Call OpenRouter Chat Completions, optionally attaching local images."""
     messages = build_messages(prompt, system_prompt, messages_json)
+    model_id, model_item, model_alias = resolve_model(model or default_model())
+    if image_paths:
+        capabilities = (model_item or {}).get("capabilities") or {}
+        modalities = capabilities.get("input") or []
+        if modalities and "image" not in modalities:
+            raise ValueError(
+                f"Model {model_alias} ({model_id}) tercatat text-only pada opencode.json. "
+                "Pilih model dengan capabilities.input yang mencakup image."
+            )
+        for local_image in image_paths:
+            messages = attach_local_image_to_messages(messages, local_image, "openai-chat", image_detail)
     return await perform_chat(
         model=model or default_model(), messages=messages,
         max_tokens=max_tokens, temperature=temperature, top_p=top_p,
         stream=stream, reasoning_effort=reasoning_effort,
         extra_body_json=extra_body_json,
     )
+
+
+async def openrouter_analyze_local_images(
+    *,
+    model: str,
+    prompt: str,
+    image_paths: list[Path],
+    system_prompt: str = "",
+    base_messages: list[dict[str, Any]] | None = None,
+    max_tokens: int = 2048,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    reasoning_effort: str = "",
+    image_detail: str = "auto",
+    output_path: str = "",
+    verbose: bool = True,
+) -> list[dict[str, str]]:
+    """Analyze images sequentially through OpenRouter; optionally save JSON/CSV."""
+    results: list[dict[str, str]] = []
+    model_id, model_item, model_alias = resolve_model(model or default_model())
+    capabilities = (model_item or {}).get("capabilities") or {}
+    modalities = capabilities.get("input") or []
+    if modalities and "image" not in modalities:
+        raise ValueError(
+            f"Model {model_alias} ({model_id}) tercatat text-only pada opencode.json. "
+            "Pilih model dengan capabilities.input yang mencakup image."
+        )
+    for index, image_path in enumerate(image_paths, 1):
+        if verbose:
+            print(f"\n[{index}/{len(image_paths)}] Menganalisis: {image_path}", flush=True)
+        if base_messages is not None:
+            messages = attach_local_image_to_messages(base_messages, image_path, "openai-chat", image_detail)
+            answer = await perform_chat(
+                model=model, messages=messages, max_tokens=max_tokens,
+                temperature=temperature, top_p=top_p, stream=False,
+                reasoning_effort=reasoning_effort, extra_body_json="",
+            )
+        else:
+            answer = await openrouter_chat(
+                model=model, prompt=prompt, system_prompt=system_prompt,
+                max_tokens=max_tokens, temperature=temperature, top_p=top_p,
+                reasoning_effort=reasoning_effort, image_paths=[str(image_path)],
+                image_detail=image_detail,
+            )
+        if verbose:
+            print(answer)
+        results.append({"image": str(image_path), "model": model, "answer": answer, "usage": ""})
+    saved = save_image_analysis(results, output_path)
+    if saved and verbose:
+        print(f"\nHasil analisis disimpan: {saved}")
+    return results
 
 
 def openrouter_list_models(query: str = "", max_results: int = 50) -> str:
@@ -851,6 +1084,22 @@ async def openrouter_live_models(query: str = "", max_results: int = 20, sort: s
 
 async def run_cli_chat(args: argparse.Namespace) -> int:
     messages = build_messages(args.prompt or "", args.system or "", args.messages_json or "")
+    if args.image or args.folder:
+        paths = collect_local_images(
+            image_paths=args.image, folder=args.folder or "", recursive=args.recursive,
+            extensions=args.image_extensions, max_images=args.max_images,
+        )
+        await openrouter_analyze_local_images(
+            model=args.model or default_model(), prompt=args.prompt or "Describe this image.",
+            image_paths=paths, system_prompt=args.system or "", base_messages=messages,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature, top_p=args.top_p,
+            reasoning_effort=args.reasoning_effort or "", image_detail=args.image_detail,
+            output_path=args.analysis_output,
+        )
+        print(f"Selesai menganalisis {len(paths)} foto secara berurutan.")
+        return 0
+
     def emit(token: str) -> None:
         print(token, end="", flush=True)
     response = await perform_chat(
@@ -906,6 +1155,52 @@ def run_mcp_server() -> None:
             )
         except Exception as exc:
             return f"ERROR OpenRouter chat: {exc}"
+
+    @server.tool(name="openrouter_analyze_local_image")
+    async def openrouter_analyze_local_image_tool(
+        model: str,
+        image_path: str,
+        prompt: str = "Describe this image in detail.",
+        system_prompt: str = "",
+        max_tokens: int = 2048,
+        image_detail: str = "auto",
+    ) -> str:
+        """Read one local photo on the computer running this MCP server using a vision-capable OpenRouter model."""
+        try:
+            image = collect_local_images([image_path], max_images=1)[0]
+            return await openrouter_chat(
+                model=model, prompt=prompt, system_prompt=system_prompt,
+                max_tokens=max(1, min(131072, int(max_tokens))),
+                image_paths=[str(image)], image_detail=image_detail,
+            )
+        except Exception as exc:
+            return f"ERROR OpenRouter image analysis: {exc}"
+
+    @server.tool(name="openrouter_analyze_local_folder")
+    async def openrouter_analyze_local_folder_tool(
+        model: str,
+        folder_path: str,
+        prompt: str = "Describe this image in detail.",
+        recursive: bool = False,
+        max_images: int = 50,
+        extensions: str = IMAGE_EXTENSIONS_DEFAULT,
+        system_prompt: str = "",
+        max_tokens: int = 2048,
+        output_file: str = "",
+        image_detail: str = "auto",
+    ) -> str:
+        """Analyze photos in a local folder one by one; max_images defaults to 50 to limit cost and payload."""
+        try:
+            paths = collect_local_images(folder=folder_path, recursive=recursive,
+                                         extensions=extensions, max_images=max_images)
+            results = await openrouter_analyze_local_images(
+                model=model, prompt=prompt, image_paths=paths, system_prompt=system_prompt,
+                max_tokens=max(1, min(131072, int(max_tokens))), image_detail=image_detail,
+                output_path=output_file, verbose=False,
+            )
+            return "\n\n".join(f"IMAGE: {r['image']}\n{r['answer']}" for r in results)
+        except Exception as exc:
+            return f"ERROR OpenRouter folder analysis: {exc}"
 
     @server.tool(name="openrouter_list_models")
     def openrouter_list_models_tool(query: str = "", max_results: int = 50) -> str:
@@ -976,6 +1271,13 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stream", action="store_true", help="stream token ke terminal")
     parser.add_argument("--reasoning-effort", choices=["minimal", "low", "medium", "high", "xhigh"])
     parser.add_argument("--extra-body-json", default="", help="JSON object untuk parameter tambahan OpenRouter")
+    parser.add_argument("--image", nargs="+", default=[], metavar="FILE", help="satu atau beberapa foto lokal untuk dianalisis")
+    parser.add_argument("--folder", help="folder foto lokal; setiap foto dianalisis dalam request terpisah")
+    parser.add_argument("--recursive", action="store_true", help="sertakan subfolder ketika memakai --folder")
+    parser.add_argument("--image-extensions", default=IMAGE_EXTENSIONS_DEFAULT, help="ekstensi foto dipisah koma; default jpg,jpeg,png,webp,gif")
+    parser.add_argument("--max-images", type=int, default=MAX_FOLDER_IMAGES_DEFAULT, help="batas foto per proses folder; default 50")
+    parser.add_argument("--image-detail", choices=["auto", "low", "high"], default="auto", help="tingkat detail gambar pada model yang mendukung")
+    parser.add_argument("--analysis-output", default="", help="simpan hasil analisis foto ke .json atau .csv")
     return parser
 
 
@@ -1001,7 +1303,7 @@ def main() -> int:
         if args.live_models:
             print(asyncio.run(_run_live_models(args)))
             return 0
-        if args.prompt is not None or args.messages_json:
+        if args.prompt is not None or args.messages_json or args.image or args.folder:
             return asyncio.run(run_cli_chat(args))
         parser.print_help()
         return 0
