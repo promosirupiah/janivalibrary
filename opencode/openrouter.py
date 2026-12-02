@@ -72,6 +72,10 @@ USAGE — CLI
 -----------
     python openrouter.py --pricing
     python openrouter.py --list-models
+    python openrouter.py --free-models          # bundled free-model inventory
+    python openrouter.py --live-free-models     # current free chat models from API
+    python openrouter.py --model nvidia/nemotron-3-ultra-550b-a55b:free --prompt "Explain MCP"
+    python openrouter.py --model openrouter/free --prompt "Explain MCP"
     python openrouter.py --model glm-5-3-flash --prompt "Explain MCP"
     python openrouter.py --model glm-5-3-flash --prompt "Hello" --stream
     python openrouter.py --model openai/gpt-6.2-sol --prompt "Hello"
@@ -108,6 +112,29 @@ MCP tools:
 - openrouter_list_models: list the model/pricing snapshot from opencode.json.
 - openrouter_model_info: inspect one configured model and its routing settings.
 - openrouter_live_models: query the current public OpenRouter /models catalog.
+- openrouter_list_free_models: show the bundled free-model snapshot and usage notes.
+- openrouter_live_free_models: discover current $0 input/$0 output text models
+  that expose the OpenAI-compatible Chat Completions endpoint.
+
+FREE MODEL NOTES (OpenRouter snapshot checked 2026-12-03)
+---------------------------------------------------------
+- Chat-capable free variants are included below; each has $0/M input and $0/M output.
+- `openrouter/free` is OpenRouter's dynamic free-model router; the selected model
+  can change from request to request according to compatibility/availability.
+- OpenRouter's Free Models collection also lists specialized free endpoints:
+  decision/classification, constrained tool-call, embedding, and reranking models.
+  They are recorded for reference, but are NOT ordinary text-chat models and
+  should not be sent to `openrouter_chat` unless their model docs confirm the
+  Chat Completions route and expected request schema.
+- OpenRouter says `:free` variants are generally limited to 20 requests/minute and
+  50 requests/day; the daily limit may rise to 1,000 after the account has bought
+  $10 of credits. Failed attempts count toward the daily cap. Other $0-priced
+  models may still require a funded account and have provider-specific limits.
+- Free means $0 model-token pricing, not guaranteed capacity, uptime, privacy,
+  unlimited usage, or permanent availability. Check each model's data-use notice.
+- The static list is a dated snapshot. `--live-free-models` / MCP tool
+  `openrouter_live_free_models` queries the public /models API for the latest
+  zero-priced, text-output, chat-completions-compatible variants.
 
 Notes:
 - Model aliases from opencode.json are preferred because multiple aliases may
@@ -138,6 +165,140 @@ except ImportError:
 APP_NAME = "openrouter-llm"
 DEFAULT_TIMEOUT = float(os.getenv("OPENROUTER_TIMEOUT", "180"))
 MAX_MODEL_RESULTS = 100
+
+# ---------------------------------------------------------------------------
+# FREE MODEL CATALOG — snapshot of OpenRouter's Free Models collection
+# and model pages checked on 2026-12-03. All entries below show $0/M input
+# and $0/M output on OpenRouter at the time checked. Provider, context and
+# availability may change; --live-free-models fetches the current API catalog.
+#
+# Chat-capable text-output models (usable with /chat/completions):
+#   NVIDIA Nemotron 3 Ultra              nvidia/nemotron-3-ultra-550b-a55b:free
+#   Baidu ERNIE 5.5 Flash Preview        baidu/ernie-5.5-flash-preview:free
+#   NVIDIA Nemotron 3.5 Super VL         nvidia/nemotron-3.5-super-vl:free
+#   NVIDIA Nemotron 3.5 Lightning        nvidia/nemotron-3.5-lightning:free
+#   NVIDIA Nemotron 3 Nano Omni          nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+#   Recursive Flint                      recursive/flint-v1.0:free
+#   Liquid LFM3-1.7B                     liquid/lfm-3-1.7b:free
+#   Google Gemma 4 26B A4B IT            google/gemma-4-26b-a4b-it:free
+#   Google Gemma 4 31B Instruct          google/gemma-4-31b-it:free
+# Dynamic router (not a fixed model): openrouter/free
+#
+# Other zero-priced entries shown in the same OpenRouter Free Models collection
+# are kept separately because they are specialized endpoints, not normal text chat:
+#   scaledown/toolcall:free                    constrained tool-call only
+#   perplexity/pplx-decider-v1.3:free           decision/classification output
+#   perplexity/pplx-decider-flash-v1.3:free     decision/classification output
+#   respan/span-01-lite                        conversation behavior scoring
+#   nvidia/nemotron-3.5-embed-1b:free           embeddings
+#   nvidia/nemotron-3.5-rerank-8b:free          reranking
+#   nvidia/nemotron-3.5-embed-8b:free           embeddings
+# These specialized models need their respective API routes/schema, not this chat tool.
+FREE_MODEL_SNAPSHOT_DATE = "2026-12-03"
+FREE_CHAT_MODELS: list[dict[str, Any]] = [
+    {
+        "alias": "nemotron-3-ultra-free",
+        "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "name": "NVIDIA Nemotron 3 Ultra (free)",
+        "provider": "NVIDIA",
+        "context": 1_000_000,
+        "input": ["text"],
+        "tools": True,
+        "note": "Long-horizon reasoning, planning and agent orchestration.",
+    },
+    {
+        "alias": "ernie-5-5-flash-preview-free",
+        "id": "baidu/ernie-5.5-flash-preview:free",
+        "name": "ERNIE 5.5 Flash Preview (free)",
+        "provider": "Baidu",
+        "context": 1_020_000,
+        "input": ["text"],
+        "tools": True,
+        "note": "Coding, agentic work, knowledge work and research.",
+    },
+    {
+        "alias": "nemotron-3-5-super-vl-free",
+        "id": "nvidia/nemotron-3.5-super-vl:free",
+        "name": "NVIDIA Nemotron 3.5 Super VL (free)",
+        "provider": "NVIDIA",
+        "context": 1_000_000,
+        "input": ["text", "image", "video"],
+        "tools": True,
+        "note": "Multimodal agent model; text, images, documents, GUI screenshots and video.",
+    },
+    {
+        "alias": "nemotron-3-5-lightning-free",
+        "id": "nvidia/nemotron-3.5-lightning:free",
+        "name": "NVIDIA Nemotron 3.5 Lightning (free)",
+        "provider": "NVIDIA",
+        "context": 1_000_000,
+        "input": ["text"],
+        "tools": True,
+        "note": "Lightweight, high-throughput agent workloads.",
+    },
+    {
+        "alias": "nemotron-3-nano-omni-free",
+        "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "name": "NVIDIA Nemotron 3 Nano Omni (free)",
+        "provider": "NVIDIA",
+        "context": 262_144,
+        "input": ["text", "image", "audio", "video"],
+        "tools": True,
+        "note": "Multimodal perception/context agent; extended thinking supported.",
+    },
+    {
+        "alias": "flint-free",
+        "id": "recursive/flint-v1.0:free",
+        "name": "Recursive Flint (free)",
+        "provider": "Recursive",
+        "context": 262_144,
+        "input": ["text"],
+        "tools": True,
+        "note": "Coding-agent tasks: inspect codebases, fix bugs and write tests.",
+    },
+    {
+        "alias": "lfm3-1-7b-free",
+        "id": "liquid/lfm-3-1.7b:free",
+        "name": "Liquid LFM3-1.7B (free)",
+        "provider": "Liquid AI",
+        "context": 262_144,
+        "input": ["text"],
+        "tools": True,
+        "note": "Compact text model with tool calling and structured outputs.",
+    },
+    {
+        "alias": "gemma-4-26b-a4b-free",
+        "id": "google/gemma-4-26b-a4b-it:free",
+        "name": "Google Gemma 4 26B A4B IT (free)",
+        "provider": "Google",
+        "context": 262_144,
+        "input": ["text", "image", "video"],
+        "tools": True,
+        "note": "Multimodal instruction model with function calling and reasoning.",
+    },
+    {
+        "alias": "gemma-4-31b-free",
+        "id": "google/gemma-4-31b-it:free",
+        "name": "Google Gemma 4 31B Instruct (free)",
+        "provider": "Google",
+        "context": 262_144,
+        "input": ["text", "image"],
+        "tools": True,
+        "note": "Dense multimodal instruction model; strong coding and document tasks.",
+    },
+]
+
+# Specialized zero-price entries from OpenRouter's same Free Models collection.
+# These are catalogued for discovery only; their API contracts are not ordinary chat.
+FREE_SPECIALIZED_MODELS: list[dict[str, str]] = [
+    {"id": "scaledown/toolcall:free", "name": "ScaleDown Toolcall (free)", "type": "Constrained tool-call output only; not a prose/chat model."},
+    {"id": "perplexity/pplx-decider-v1.3:free", "name": "Perplexity Decider V1.3 (free)", "type": "Structured decision/classification API; not ordinary chat."},
+    {"id": "perplexity/pplx-decider-flash-v1.3:free", "name": "Perplexity Decider Flash V1.3 (free)", "type": "Structured decision/classification API; not ordinary chat."},
+    {"id": "respan/span-01-lite", "name": "Respan Span-01 Lite ($0 model pricing)", "type": "Conversation behavior scoring; separate contract."},
+    {"id": "nvidia/nemotron-3.5-embed-1b:free", "name": "NVIDIA Nemotron 3.5 Embed 1B (free)", "type": "Embeddings API; does not generate chat text."},
+    {"id": "nvidia/nemotron-3.5-rerank-8b:free", "name": "NVIDIA Nemotron 3.5 Rerank 8B (free)", "type": "Reranking API; does not generate chat text."},
+    {"id": "nvidia/nemotron-3.5-embed-8b:free", "name": "NVIDIA Nemotron 3.5 Embed 8B (free)", "type": "Embeddings API; does not generate chat text."},
+]
 
 # This is a compact fallback snapshot extracted from providers.openrouter in
 # the opencode.json supplied by the user. Runtime opencode.json takes priority.
@@ -218,8 +379,38 @@ def resolve_model(model: str | None) -> tuple[str, dict[str, Any] | None, str]:
     cfg = load_config()
     models: dict[str, Any] = cfg["models"]
     requested = (model or default_model()).strip()
+
+    # Preserve OpenRouter's special free-model router ID before stripping the
+    # usual OpenCode provider prefix. The router dynamically selects a free model.
+    if requested == "openrouter/free":
+        free_router_item = {
+            "name": "OpenRouter Free Models Router",
+            "modelID": "openrouter/free",
+            "limit": {},
+            "capabilities": {"tools": True, "input": ["text", "image"], "output": ["text"]},
+            "cost": {"input": 0.0, "output": 0.0},
+            "body": {},
+        }
+        return "openrouter/free", free_router_item, "openrouter-free-router"
+
     if requested.startswith("openrouter/"):
         requested = requested[len("openrouter/"):]
+
+    for free_item in FREE_CHAT_MODELS:
+        if requested in {free_item["alias"], free_item["id"]}:
+            normalized = {
+                "name": free_item["name"],
+                "modelID": free_item["id"],
+                "limit": {"context": free_item.get("context", "?"), "output": "provider maximum"},
+                "capabilities": {
+                    "tools": bool(free_item.get("tools")),
+                    "input": free_item.get("input", ["text"]),
+                    "output": ["text"],
+                },
+                "cost": {"input": 0.0, "output": 0.0},
+                "body": {},
+            }
+            return free_item["id"], normalized, free_item["alias"]
 
     if requested in models:
         entry = models[requested]
@@ -520,6 +711,106 @@ def openrouter_model_info(model: str) -> str:
     return get_model_info(model)
 
 
+def openrouter_list_free_models(query: str = "", include_specialized: bool = True) -> str:
+    """List the dated free-model snapshot, distinguishing chat and special APIs."""
+    needle = query.strip().lower()
+    lines = [
+        f"OpenRouter free-model snapshot checked {FREE_MODEL_SNAPSHOT_DATE}",
+        "All listed token-generation chat models: $0/M input and $0/M output.",
+        "Use --live-free-models for the current public catalog; availability can change.",
+        "",
+        "CHAT-COMPATIBLE (use with openrouter_chat):",
+        "- `openrouter/free` — dynamic free-model router; selected model can vary per call | $0/M input · $0/M output",
+    ]
+    shown = 0
+    for item in FREE_CHAT_MODELS:
+        haystack = " ".join((item["alias"], item["id"], item["name"], item["provider"], item["note"])).lower()
+        if needle and needle not in haystack:
+            continue
+        modalities = ",".join(item.get("input", ["text"]))
+        lines.append(
+            f"- `{item['alias']}` → `{item['id']}` — {item['name']} | "
+            f"$0/M input · $0/M output | context {item['context']:,} | "
+            f"provider {item['provider']} | input {modalities} | tools {item['tools']}\n  {item['note']}"
+        )
+        shown += 1
+    if include_specialized:
+        lines.extend(["", "SPECIALIZED FREE / $0-MODEL-PRICE ENDPOINTS (not standard chat):"])
+        for item in FREE_SPECIALIZED_MODELS:
+            haystack = " ".join(item.values()).lower()
+            if needle and needle not in haystack:
+                continue
+            lines.append(f"- `{item['id']}` — {item['name']} | $0 model pricing | {item['type']}")
+    if needle and not shown and not any(needle in " ".join(x.values()).lower() for x in FREE_SPECIALIZED_MODELS):
+        return f"Tidak ada model gratis dalam snapshot yang cocok dengan query {query!r}."
+    lines.extend([
+        "",
+        "Usage note: `:free` variants are generally capped at 20 requests/minute and 50/day; "
+        "the daily cap may rise to 1,000 after buying $10 in credits. Other $0-priced "
+        "models may still require a funded account and/or have provider-specific limits.",
+        "Privacy note: review the individual model page; some free endpoints log prompts or "
+        "use data under provider-specific terms. Do not submit secrets or sensitive data.",
+    ])
+    return "\n".join(lines)
+
+
+async def openrouter_live_free_models(query: str = "", max_results: int = 100, include_specialized: bool = False) -> str:
+    """Fetch live $0/$0 text-output models from public OpenRouter /models API."""
+    cfg = load_config()
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        # The OpenRouter model catalog is public; no API key is required for GET /models.
+        response = await client.get(f"{cfg['base_url']}/models")
+        if response.is_error:
+            raise RuntimeError(f"OpenRouter models HTTP {response.status_code}: {response.text[:2000]}")
+        data = response.json()
+    needle = query.strip().lower()
+    rows: list[dict[str, Any]] = []
+    for row in data.get("data") or []:
+        pricing = row.get("pricing") or {}
+        architecture = row.get("architecture") or {}
+        output_modalities = architecture.get("output_modalities") or []
+        endpoints = row.get("endpoints") or []
+        try:
+            zero_price = float(pricing.get("prompt", -1)) == 0.0 and float(pricing.get("completion", -1)) == 0.0
+        except (TypeError, ValueError):
+            zero_price = False
+        if not zero_price or "text" not in output_modalities:
+            continue
+        chat_compatible = "/api/v1/chat/completions" in endpoints
+        if not include_specialized and not chat_compatible:
+            continue
+        haystack = " ".join((str(row.get("id", "")), str(row.get("name", "")), str(row.get("description", "")))).lower()
+        if needle and needle not in haystack:
+            continue
+        rows.append(row)
+
+    rows.sort(key=lambda item: (not item.get("id", "").endswith(":free"), item.get("name", "").lower()))
+    output = [
+        f"OpenRouter live $0/$0 models: {len(rows)} result(s)",
+        "Filter: prompt/input price = $0 and completion/output price = $0; output modality includes text.",
+        "Chat-compatible only." if not include_specialized else "Includes specialized endpoints; check API route before calling.",
+    ]
+    if not rows:
+        output.append("No matching models. OpenRouter's public catalog or pricing may have changed.")
+    for row in rows[:max(1, min(200, int(max_results)))]:
+        arch = row.get("architecture") or {}
+        context = row.get("context_length", "?")
+        inputs = ",".join(arch.get("input_modalities") or [])
+        endpoints = row.get("endpoints") or []
+        chat_ok = "/api/v1/chat/completions" in endpoints
+        output.append(
+            f"- `{row.get('id', '?')}` — {row.get('name', 'Unnamed')} | "
+            f"$0/M input · $0/M output | context {context} | "
+            f"input {inputs or '?'} | chat_completions={chat_ok}"
+        )
+    output.extend([
+        "",
+        "OpenRouter free-variant rate limits and provider terms still apply; zero token price "
+        "does not mean unlimited requests or guaranteed availability.",
+    ])
+    return "\n".join(output)
+
+
 async def openrouter_live_models(query: str = "", max_results: int = 20, sort: str = "") -> str:
     cfg = load_config()
     params: dict[str, Any] = {}
@@ -640,6 +931,22 @@ def run_mcp_server() -> None:
         except Exception as exc:
             return f"ERROR OpenRouter live models: {exc}"
 
+    @server.tool(name="openrouter_list_free_models")
+    def openrouter_list_free_models_tool(query: str = "", include_specialized: bool = True) -> str:
+        """Daftar model gratis snapshot, pisahkan chat biasa dari embedding/decision/rerank."""
+        try:
+            return openrouter_list_free_models(query, include_specialized)
+        except Exception as exc:
+            return f"ERROR OpenRouter free model list: {exc}"
+
+    @server.tool(name="openrouter_live_free_models")
+    async def openrouter_live_free_models_tool(query: str = "", max_results: int = 100, include_specialized: bool = False) -> str:
+        """Cari semua model $0 input/$0 output dengan output teks pada katalog OpenRouter live."""
+        try:
+            return await openrouter_live_free_models(query, max_results, include_specialized)
+        except Exception as exc:
+            return f"ERROR OpenRouter live free models: {exc}"
+
     server.run(transport="stdio")
 
 
@@ -652,6 +959,9 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="path opencode.json; default: satu folder dengan script")
     parser.add_argument("--pricing", action="store_true", help="tampilkan semua model dan harga snapshot")
     parser.add_argument("--list-models", action="store_true", help="tampilkan model dari opencode.json")
+    parser.add_argument("--free-models", action="store_true", help="tampilkan snapshot model gratis dan endpoint khusus")
+    parser.add_argument("--live-free-models", action="store_true", help="ambil model live dengan input/output $0 dan output text")
+    parser.add_argument("--include-specialized", action="store_true", help="sertakan model decision/embedding/rerank pada pencarian live gratis")
     parser.add_argument("--live-models", action="store_true", help="ambil katalog model live dari OpenRouter API")
     parser.add_argument("--query", default="", help="filter model berdasarkan nama atau model ID")
     parser.add_argument("--sort", default="", help="sort live models: pricing-low-to-high, context-high-to-low, most-popular, newest, dll.")
@@ -681,6 +991,12 @@ def main() -> int:
             return 0
         if args.pricing or args.list_models:
             print(list_models(args.query, args.max_results if not args.pricing else MAX_MODEL_RESULTS))
+            return 0
+        if args.free_models:
+            print(openrouter_list_free_models(args.query, include_specialized=True))
+            return 0
+        if args.live_free_models:
+            print(asyncio.run(openrouter_live_free_models(args.query, args.max_results, args.include_specialized)))
             return 0
         if args.live_models:
             print(asyncio.run(_run_live_models(args)))
