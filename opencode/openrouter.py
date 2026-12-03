@@ -22,6 +22,10 @@ API KEY
 - Set OPENROUTER_API_KEY in the environment or a .env file beside this script.
 - Never hardcode or print the API key.
 - OpenRouter API: https://openrouter.ai/api/v1/chat/completions
+- Live provider discovery: GET /api/v1/models/{author}/{slug}/endpoints.
+  This endpoint requires an authorized Bearer key; OpenRouter documents HTTP 403
+  with "Only management keys can perform this operation" when the key lacks access.
+  If provider discovery returns 403, check the key type/permissions in OpenRouter.
 
 PRICE SNAPSHOT FROM THE PROVIDED opencode.json
 ----------------------------------------------
@@ -80,6 +84,10 @@ USAGE — CLI
     python openrouter.py --model glm-5-3-flash --prompt "Hello" --stream
     python openrouter.py --model openai/gpt-6.2-sol --prompt "Hello"
     python openrouter.py --live-models --query "glm"
+    python openrouter.py --providers z-ai/glm-5.3-flash
+    python openrouter.py --model glm-5-3-flash --provider auto-cheapest --prompt "Hello"
+    python openrouter.py --model z-ai/glm-5.3-flash --provider auto-output-cheapest --prompt "Hello"
+    python openrouter.py --model z-ai/glm-5.3-flash --provider relace/fp4 --prompt "Hello"
     # Analyze one local image (choose a vision-capable model):
     python openrouter.py --model nemotron-3-5-super-vl-free --image "D:/photos/item.jpg" --prompt "Describe this photo"
     # Analyze a folder sequentially and save results:
@@ -116,6 +124,7 @@ MCP tools:
 - openrouter_list_models: list the model/pricing snapshot from opencode.json.
 - openrouter_model_info: inspect one configured model and its routing settings.
 - openrouter_live_models: query the current public OpenRouter /models catalog.
+- openrouter_list_providers: list live provider endpoints and per-provider pricing for one model.
 - openrouter_list_free_models: show the bundled free-model snapshot and usage notes.
 - openrouter_live_free_models: discover current $0 input/$0 output text models
   that expose the OpenAI-compatible Chat Completions endpoint.
@@ -735,11 +744,15 @@ async def perform_chat(
     stream: bool,
     reasoning_effort: str,
     extra_body_json: str,
+    provider: str = "config",
     on_token: Callable[[str], None] | None = None,
 ) -> str:
     cfg = load_config()
     key = api_key()
     model_id, item, alias = resolve_model(model)
+    selected_endpoint: dict[str, Any] | None = None
+    if provider and provider != "config":
+        selected_endpoint = await choose_provider_endpoint(model_id, provider)
 
     payload: dict[str, Any] = {"model": model_id, "messages": messages}
     if max_tokens > 0:
@@ -756,6 +769,9 @@ async def perform_chat(
                 payload[key_name] = {**value, **payload[key_name]}
             else:
                 payload[key_name] = value
+    if selected_endpoint:
+        # Explicit provider selection overrides the provider.only entry from opencode.json.
+        payload["provider"] = {"only": [_provider_endpoint_tag(selected_endpoint)], "allow_fallbacks": False}
     if reasoning_effort:
         if reasoning_effort not in {"minimal", "low", "medium", "high", "xhigh"}:
             raise ValueError("reasoning_effort harus minimal, low, medium, high, atau xhigh.")
@@ -841,6 +857,11 @@ async def perform_chat(
     actual_model = result_data.get("model", model_id)
     usage_info = response_cost_info(result_data, item)
     header = f"Model: {actual_model} (alias: {alias})"
+    if selected_endpoint:
+        p_in, p_out = _endpoint_prices(selected_endpoint)
+        header += (f"\nProvider: {_provider_endpoint_tag(selected_endpoint)} "
+                   f"({selected_endpoint.get('provider_name') or selected_endpoint.get('name') or '?'}) "
+                   f"| live input ${p_in*1_000_000:.6g}/1M, output ${p_out*1_000_000:.6g}/1M")
     if usage_info:
         header += f"\nUsage: {usage_info}"
     if result_data.get("finish_reason"):
@@ -863,6 +884,7 @@ async def openrouter_chat(
     extra_body_json: str = "",
     image_paths: list[str] | None = None,
     image_detail: str = "auto",
+    provider: str = "config",
 ) -> str:
     """Call OpenRouter Chat Completions, optionally attaching local images."""
     messages = build_messages(prompt, system_prompt, messages_json)
@@ -881,7 +903,7 @@ async def openrouter_chat(
         model=model or default_model(), messages=messages,
         max_tokens=max_tokens, temperature=temperature, top_p=top_p,
         stream=stream, reasoning_effort=reasoning_effort,
-        extra_body_json=extra_body_json,
+        extra_body_json=extra_body_json, provider=provider,
     )
 
 
@@ -1044,6 +1066,105 @@ async def openrouter_live_free_models(query: str = "", max_results: int = 100, i
     return "\n".join(output)
 
 
+def _provider_endpoint_tag(endpoint: dict[str, Any]) -> str:
+    """Return OpenRouter endpoint tag used by provider.only when available."""
+    tag = str(endpoint.get("tag") or "").strip()
+    if tag:
+        return tag
+    # Fallback for API responses without a tag. Prefer a normalized provider
+    # name; provider.only accepts provider identifiers, so this is best-effort.
+    name = str(endpoint.get("provider_name") or endpoint.get("name") or "").strip()
+    return name.lower().replace(" ", "-")
+
+
+def _endpoint_prices(endpoint: dict[str, Any]) -> tuple[float, float]:
+    pricing = endpoint.get("pricing") or {}
+    try:
+        prompt = float(pricing.get("prompt", "inf"))
+    except (TypeError, ValueError):
+        prompt = float("inf")
+    try:
+        completion = float(pricing.get("completion", "inf"))
+    except (TypeError, ValueError):
+        completion = float("inf")
+    return prompt, completion
+
+
+async def fetch_model_endpoints(model_id: str) -> list[dict[str, Any]]:
+    """Fetch live provider endpoints using OpenRouter's per-model endpoint API."""
+    if "/" not in model_id:
+        raise ValueError("Model ID harus berbentuk author/slug, contoh z-ai/glm-5.3-flash.")
+    author, slug = model_id.split("/", 1)
+    cfg = load_config()
+    url = f"{cfg['base_url']}/models/{author}/{slug}/endpoints"
+    headers = {"Authorization": f"Bearer {api_key()}"}
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        response = await client.get(url, headers=headers)
+        if response.is_error:
+            raise RuntimeError(f"OpenRouter endpoints HTTP {response.status_code}: {response.text[:2500]}")
+        payload = response.json()
+    data = payload.get("data") or {}
+    endpoints = data.get("endpoints") or []
+    if not isinstance(endpoints, list):
+        raise RuntimeError("Format respons endpoint OpenRouter tidak dikenali (data.endpoints bukan array).")
+    return [e for e in endpoints if isinstance(e, dict)]
+
+
+async def openrouter_list_providers(model: str, sort: str = "price") -> str:
+    """List live provider endpoints and their input/output prices."""
+    model_id, _, alias = resolve_model(model)
+    endpoints = await fetch_model_endpoints(model_id)
+    if sort not in {"price", "input", "output", "uptime", "latency"}:
+        raise ValueError("sort provider harus price, input, output, uptime, atau latency.")
+    def key(e: dict[str, Any]) -> float:
+        prompt, completion = _endpoint_prices(e)
+        if sort == "input": return prompt
+        if sort == "output": return completion
+        if sort == "uptime": return -float(e.get("uptime_last_1d") or 0)
+        if sort == "latency": return float((e.get("latency_last_30m") or {}).get("p50") or float("inf"))
+        return prompt + completion
+    endpoints.sort(key=key)
+    lines = [f"Live provider endpoints untuk `{model_id}` (alias: {alias}) — {len(endpoints)} endpoint(s)",
+             "Harga USD per 1 juta token; `--provider auto-cheapest` memilih berdasarkan input+output."]
+    for e in endpoints:
+        prompt, completion = _endpoint_prices(e)
+        lines.append(
+            f"- provider `{_provider_endpoint_tag(e)}` | {e.get('provider_name') or e.get('name') or '?'} "
+            f"| quantization {e.get('quantization') or '?'} | input ${prompt*1_000_000:.6g}/1M "
+            f"| output ${completion*1_000_000:.6g}/1M | context {e.get('context_length', '?')} "
+            f"| uptime 1d {e.get('uptime_last_1d', 'n/a')}%"
+        )
+    return "\n".join(lines)
+
+
+async def choose_provider_endpoint(model_id: str, mode: str) -> dict[str, Any]:
+    """Resolve auto-cheapest or a named provider into an OpenRouter endpoint."""
+    endpoints = await fetch_model_endpoints(model_id)
+    if not endpoints:
+        raise RuntimeError(f"Tidak ada endpoint provider live untuk {model_id}.")
+    if mode in {"auto-cheapest", "auto-output-cheapest", "auto-input-cheapest"}:
+        def cost(e: dict[str, Any]) -> float:
+            prompt, completion = _endpoint_prices(e)
+            if mode == "auto-output-cheapest": return completion
+            if mode == "auto-input-cheapest": return prompt
+            return prompt + completion
+        eligible = [e for e in endpoints if _endpoint_prices(e)[0] != float("inf") and _endpoint_prices(e)[1] != float("inf")]
+        if not eligible:
+            raise RuntimeError("Harga endpoint tidak tersedia; tidak bisa memilih provider termurah otomatis.")
+        return min(eligible, key=cost)
+    requested = mode.casefold()
+    for endpoint in endpoints:
+        candidates = {
+            _provider_endpoint_tag(endpoint).casefold(),
+            str(endpoint.get("provider_name") or "").casefold(),
+            str(endpoint.get("name") or "").casefold(),
+        }
+        if requested in candidates:
+            return endpoint
+    available = ", ".join(sorted({_provider_endpoint_tag(e) for e in endpoints}))
+    raise ValueError(f"Provider `{mode}` tidak ditemukan untuk {model_id}. Pilihan live: {available}")
+
+
 async def openrouter_live_models(query: str = "", max_results: int = 20, sort: str = "") -> str:
     cfg = load_config()
     params: dict[str, Any] = {}
@@ -1106,7 +1227,7 @@ async def run_cli_chat(args: argparse.Namespace) -> int:
         model=args.model or default_model(), messages=messages,
         max_tokens=args.max_tokens, temperature=args.temperature, top_p=args.top_p,
         stream=args.stream, reasoning_effort=args.reasoning_effort or "",
-        extra_body_json=args.extra_body_json or "",
+        extra_body_json=args.extra_body_json or "", provider=args.provider or "config",
         on_token=emit if args.stream else None,
     )
     if args.stream:
@@ -1144,6 +1265,7 @@ def run_mcp_server() -> None:
         stream: bool = False,
         reasoning_effort: str = "",
         extra_body_json: str = "",
+        provider: str = "config",
     ) -> str:
         """Kirim prompt/conversation ke OpenRouter. Gunakan prompt atau messages_json; tidak keduanya."""
         try:
@@ -1151,7 +1273,7 @@ def run_mcp_server() -> None:
                 model=model, prompt=prompt, system_prompt=system_prompt,
                 messages_json=messages_json, max_tokens=max_tokens,
                 temperature=temperature, top_p=top_p, stream=stream,
-                reasoning_effort=reasoning_effort, extra_body_json=extra_body_json,
+                reasoning_effort=reasoning_effort, extra_body_json=extra_body_json, provider=provider,
             )
         except Exception as exc:
             return f"ERROR OpenRouter chat: {exc}"
@@ -1226,6 +1348,14 @@ def run_mcp_server() -> None:
         except Exception as exc:
             return f"ERROR OpenRouter live models: {exc}"
 
+    @server.tool(name="openrouter_list_providers")
+    async def openrouter_list_providers_tool(model: str, sort: str = "price") -> str:
+        """Tampilkan provider/endpoint live untuk satu model beserta harga per provider."""
+        try:
+            return await openrouter_list_providers(model, sort)
+        except Exception as exc:
+            return f"ERROR OpenRouter provider list: {exc}"
+
     @server.tool(name="openrouter_list_free_models")
     def openrouter_list_free_models_tool(query: str = "", include_specialized: bool = True) -> str:
         """Daftar model gratis snapshot, pisahkan chat biasa dari embedding/decision/rerank."""
@@ -1262,6 +1392,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sort", default="", help="sort live models: pricing-low-to-high, context-high-to-low, most-popular, newest, dll.")
     parser.add_argument("--max-results", type=int, default=50)
     parser.add_argument("--model", default="", help="alias opencode.json atau OpenRouter model slug")
+    parser.add_argument("--provider", default="config", help="config (default), auto-cheapest, auto-input-cheapest, auto-output-cheapest, atau provider tag dari --providers")
+    parser.add_argument("--providers", default="", help="tampilkan daftar endpoint/provider live untuk model ID atau alias yang diberikan")
     parser.add_argument("--prompt", help="prompt user untuk chat")
     parser.add_argument("--system", default="", help="system prompt opsional")
     parser.add_argument("--messages-json", default="", help="array JSON messages untuk conversation/multimodal")
@@ -1302,6 +1434,9 @@ def main() -> int:
             return 0
         if args.live_models:
             print(asyncio.run(_run_live_models(args)))
+            return 0
+        if args.providers:
+            print(asyncio.run(openrouter_list_providers(args.providers, args.sort or "price")))
             return 0
         if args.prompt is not None or args.messages_json or args.image or args.folder:
             return asyncio.run(run_cli_chat(args))
