@@ -1,7 +1,4 @@
-# Arsip binary tidak di-track agar repo tetap hemat storage
-*.zip
-*.rar
-*.7z
+
 
 # File sistem
 Thumbs.db
