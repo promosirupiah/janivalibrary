@@ -69,12 +69,17 @@ MODEL SCHEMAS:
   and --base-url. For media Market models, use the model-specific JSON schema.
 
 PRICING NOTES:
-  See the detailed model/price snapshot comments below. Token prices are USD
-  per 1M tokens and are copied from the user's supplied OpenCode configuration
-  (KIE providers only). They are reference values, not a live billing quote.
-  KIE price tables can show cached-input tiers or different pricing variants.
-  Always verify the exact model's current input/output price at:
-      https://kie.ai/pricing.html
+  The built-in LLM catalogue stores USD per 1M tokens using the standard
+  (uncached) input price and output price. KIE's pricing table "From" column
+  may show a cheaper cached-input tier; do not treat it as the normal input
+  rate. Check each model's full pricing options for input, cache-write, and
+  output rates.
+  Snapshot checked: 2026-12-10. GPT-5.6 Luna is updated to $0.10 input /
+  $0.60 output per 1M tokens. Gemini 3.8 Flash is currently shown at a
+  limited-time 50% offer ($0.225 / $1.125) through 2026-12-31 06:00 UTC;
+  re-check it after the offer expires.
+  Current prices and model availability can change. Verify:
+      https://kie.ai/pricing
   KIE's general API documentation:
       https://docs.kie.ai/market/quickstart
   LLM API protocol overview:
@@ -824,10 +829,10 @@ def print_examples() -> None:
 # Current KIE pricing page lists the model's price options (including cached
 # input where supported); the first/lowest displayed price is not always the
 # same thing as the uncached input rate below. Check the billing page before
-# running high-volume workloads: https://kie.ai/pricing.html
+# running high-volume workloads: https://kie.ai/pricing
 #
 # OpenAI / Codex Responses:
-#   gpt-5-6-luna       $0.056 / $0.336
+#   gpt-5-6-luna       $0.100 / $0.600
 #   gpt-5-6-sol        $1.400 / $8.400
 #   gpt-5-6-terra      $0.560 / $3.360
 #   gpt-6-sol          $0.600 / $3.000
@@ -900,7 +905,7 @@ def _llm_entry(name: str, base_url: str, protocol: str, input_price: float, outp
 
 KIE_CHAT_MODELS: dict[str, dict[str, Any]] = {
     # OpenAI Responses / Codex family
-    "gpt-5-6-luna": _llm_entry("GPT-5.6 Luna", "https://api.kie.ai/codex/v1", "openai-responses", 0.056, 0.336),
+    "gpt-5-6-luna": _llm_entry("GPT-5.6 Luna", "https://api.kie.ai/codex/v1", "openai-responses", 0.10, 0.60),
     "gpt-5-6-sol": _llm_entry("GPT-5.6 Sol", "https://api.kie.ai/codex/v1", "openai-responses", 1.4, 8.4),
     "gpt-5-6-terra": _llm_entry("GPT-5.6 Terra", "https://api.kie.ai/codex/v1", "openai-responses", 0.56, 3.36),
     "gpt-6-sol": _llm_entry("GPT-6 Sol", "https://api.kie.ai/codex/v1", "openai-responses", 0.6, 3.0),
@@ -952,7 +957,8 @@ def print_chat_models() -> None:
             f"  {model_id:<25} {cfg['name']:<22} "
             f"${cfg['input_price']:g} / ${cfg['output_price']:g}  [{cfg['protocol']}]"
         )
-    print("\nHarga bersifat referensi; periksa https://kie.ai/pricing.html sebelum penggunaan produksi.")
+    print("\nSnapshot KIE pricing: 2026-12-10; cek https://kie.ai/pricing sebelum penggunaan produksi.")
+    print("Catatan promo: Gemini 3.8 Flash $0.225/$1.125 per 1M token sampai 2026-12-31 06:00 UTC.")
 
 
 def parse_messages_json(value: str) -> list[dict[str, Any]]:
@@ -1336,7 +1342,8 @@ def run_mcp_server() -> None:
             rows.append(
                 f"- {model_id} | {cfg['name']} | ${cfg['input_price']:g}/${cfg['output_price']:g} | {cfg['protocol']}"
             )
-        rows.append("Prices are a reference snapshot; verify https://kie.ai/pricing.html before production use.")
+        rows.append("Pricing snapshot checked 2026-12-10; verify https://kie.ai/pricing before production use.")
+        rows.append("Temporary offer: Gemini 3.8 Flash $0.225/$1.125 per 1M tokens through 2026-12-31 06:00 UTC.")
         return "\n".join(rows)
 
     @mcp.tool()
@@ -1570,7 +1577,7 @@ def main() -> int:
         return 0
     if args.pricing:
         print_chat_models()
-        print("\nSumber harga: snapshot file opencode.json yang Anda lampirkan; validasi ulang di https://kie.ai/pricing.html")
+        print("\nSumber harga: KIE.ai pricing, diverifikasi 2026-12-10. Tarif input standar (uncached) dan output; cek promo/opsi cache di https://kie.ai/pricing.")
         return 0
     if args.mode == "mcp":
         try:
