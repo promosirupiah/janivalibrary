@@ -1,0 +1,13 @@
+npx create-video@latest
+npx create-video@latest --yes --blank video-project
+npm run dev
+
+npm install remotion -g
+npm install @remotion/cli -g
+npm install -g create-video
+
+npx skills@latest add remotion-dev/skills
+npx skills@latest add remotion-dev/skills -g -y
+
+npm install gsap -g
+npm install @gsap/react -g
