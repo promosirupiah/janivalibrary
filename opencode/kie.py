@@ -18,6 +18,17 @@ QUICK START:
   setx KIE_API_KEY "YOUR_KEY"
 
 MEDIA EXAMPLES:
+  python kie.py --list-image-models
+  python kie.py --model zimage --prompt "studio product photo"
+  python kie.py --model seedream55 --prompt "studio product photo" --aspect 16:9 --resolution 2K
+  # Native transparent background (real alpha channel):
+  python kie.py --model seedream55 --prompt "isolated product, clean edges, no backdrop" --background transparent --output-format png
+  python kie.py --model nano-banana-3 --prompt "isolated logo asset, no backdrop" --background transparent --output-format png
+  # GPT Image 2.6 Flare/Sunburst/Economy: transparent PNG at 1K:
+  python kie.py --model gpt-image-2-6-flare --prompt "isolated product, no backdrop" --background transparent --resolution 1K --output-format png
+  python kie.py --model gpt-image-2-6-sunburst --prompt "isolated product, no backdrop" --background transparent --resolution 1K --output-format png
+  python kie.py --model gpt-image-2-6-economy --prompt "isolated product, no backdrop" --background transparent --output-format png
+  python kie.py --model nano-banana-3 --prompt "product cut-out" --input-json options.json
   python kie.py --preset qwen21 --prompt "studio product photo" --source ref.jpg
   python kie.py --model seedream/5-5-text-to-image --input-json seedream.json
 
@@ -31,6 +42,15 @@ LLM EXAMPLES:
   python kie.py --chat --model gemini-3-8-flash-openai --prompt "Halo" --stream
   python kie.py --pricing
   python kie.py --list-chat-models
+  # Live KIE catalog and pricing (no key for public model list / prices):
+  python kie.py --live-models
+  python kie.py --live-models --task image --query seedream
+  python kie.py --check-model kling-4-0/image
+  python kie.py --live-prices
+  python kie.py --check-price seedream
+  python kie.py --model-schema kling-4-0/image
+  python kie.py --balance
+  python kie.py --export-live-prices prices.csv
   # Read a single local photo using a vision-capable KIE chat model:
   python kie.py --chat --model gpt-6-astra --image "D:/photos/item.jpg" --prompt "Describe this photo"
   # Read images in a folder sequentially (50 max by default):
@@ -78,6 +98,15 @@ PRICING NOTES:
   $0.60 output per 1M tokens. Gemini 3.8 Flash is currently shown at a
   limited-time 50% offer ($0.225 / $1.125) through 2026-12-31 06:00 UTC;
   re-check it after the offer expires.
+  Current prices and model availability can change. The current official KIE CLI
+  documents `list` (GET /api/v1/models), `price [keyword] --json` (no API key),
+  `doc <model_id_or_slug>`, and `balance` (GET /api/v1/chat/credit):
+      https://kie.ai/cli
+  For the most accurate live prices, download the official kie-cli.mjs into the
+  same folder as this script, or set KIE_CLI_PATH to its path. Windows PowerShell:
+      Invoke-WebRequest https://kie.ai/cli/kie-cli.mjs -OutFile kie-cli.mjs
+  This script uses that official `price` command when present; otherwise it tries
+  the public pricing page as a fallback. Node.js 18+ is required for kie-cli.mjs.
   Current prices and model availability can change. Verify:
       https://kie.ai/pricing
   KIE's general API documentation:
@@ -90,16 +119,20 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from html.parser import HTMLParser
+from urllib.parse import quote, urlparse
 
 try:
     import requests
@@ -131,6 +164,512 @@ PRESETS = {
         "kind": "gpt26",
     },
 }
+
+# Text-to-image catalogue. API IDs and request shapes are taken from KIE's
+# model-specific API docs. Prices are starting figures from https://kie.ai/pricing
+# (USD); variable-resolution or usage-based models are marked as such.
+# Each model has its own schema. These defaults are intentionally conservative;
+# pass --input-json to set advanced or model-specific options.
+IMAGE_MODEL_CATALOG: list[dict[str, Any]] = [
+    {
+        "alias": "minimax-h3-image", "name": "MiniMax H3 Image",
+        "model": "minimax-h3/text-to-image", "price": "$0.0025 / image", "sort_price": 0.0025,
+        "defaults": {"aspect_ratio": "auto", "resolution": "2K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "docs": "https://docs.kie.ai/market/minimax-h3/text-to-image",
+    },
+    {
+        "alias": "kling-image-4", "name": "Kling Image 4.0",
+        "model": "kling-4-0/image", "price": "Varies by resolution (2K/4K/8K)", "sort_price": 999,
+        "defaults": {"resolution": "2k", "aspect_ratio": "auto", "count": 1, "mode": "default"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "resolution_case": "lower",
+        "source_field": "image_urls", "count_field": "count", "count_range": (1, 10),
+        "resolution_values": ("2K", "4K", "8K"),
+        "docs": "https://docs.kie.ai/market/kling-4-0/image",
+    },
+    {
+        "alias": "seedream-5-pro", "name": "Seedream 5.0 Pro",
+        "model": "seedream/5-pro-text-to-image", "price": "$0.0025 / image", "sort_price": 0.0025,
+        "defaults": {"aspect_ratio": "1:1", "quality": "basic", "output_format": "png", "nsfw_checker": False},
+        "aspect_field": "aspect_ratio", "format_field": "output_format", "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/seedream/5-pro-text-to-image",
+    },
+    {
+        "alias": "qwen3", "name": "Qwen Image 3.0 Standard",
+        "model": "qwen3/text-to-image", "price": "$0.0025 / image", "sort_price": 0.0025,
+        "defaults": {"resolution": "1K", "image_size": "1:1", "output_format": "png", "prompt_extend": True, "nsfw_checker": False},
+        "resolution_field": "resolution", "aspect_field": "image_size", "format_field": "output_format",
+        "supports_seed": True, "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/qwen3/text-to-image",
+    },
+    {
+        "alias": "qwen3-pro", "name": "Qwen Image 3.0 Pro",
+        "model": "qwen3/pro-text-to-image", "price": "$0.0025 / image", "sort_price": 0.0025,
+        "defaults": {"resolution": "1K", "image_size": "1:1", "output_format": "png", "prompt_extend": True, "nsfw_checker": False},
+        "resolution_field": "resolution", "aspect_field": "image_size", "format_field": "output_format",
+        "supports_seed": True, "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/qwen3-pro/text-to-image",
+    },
+    {
+        "alias": "zimage", "name": "Z-Image",
+        "model": "z-image", "price": "$0.004 / image", "sort_price": 0.004,
+        "defaults": {"aspect_ratio": "1:1", "nsfw_checker": True},
+        "aspect_field": "aspect_ratio", "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/z-image/z-image",
+    },
+    {
+        "alias": "seedream55", "name": "Seedream 5.5",
+        "model": "seedream/5-5-text-to-image", "price": "$0.0072 / image", "sort_price": 0.0072,
+        "defaults": {"aspect_ratio": "1:1", "size": "2K", "output_format": "png", "background": "auto", "nsfw_checker": False},
+        "aspect_field": "aspect_ratio", "resolution_field": "size", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",),
+        "docs": "https://docs.kie.ai/market/seedream/5-5-text-to-image",
+    },
+    {
+        "alias": "flux3-klein", "name": "FLUX 3 Klein",
+        "model": "flux-3/klein-text-to-image", "price": "$0.008 / image", "sort_price": 0.008,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "output_format": "png", "num_images": 1, "enhance_prompt": True},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_enhance": True, "supports_seed": True, "count_field": "num_images",
+        "docs": "https://docs.kie.ai/market/flux3/klein-text-to-image",
+    },
+    {
+        "alias": "seedream5-flash", "name": "Seedream 5.0 Flash",
+        "model": "seedream/5-flash-text-to-image", "price": "$0.0162 / image", "sort_price": 0.0162,
+        "defaults": {"aspect_ratio": "1:1", "size": "2K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "size", "format_field": "output_format",
+        "docs": "https://docs.kie.ai/market/seedream/5-flash-text-to-image",
+    },
+    {
+        "alias": "ideogram-v3", "name": "Ideogram V3",
+        "model": "ideogram/v3-text-to-image", "price": "$0.0175 / image", "sort_price": 0.0175,
+        "defaults": {"rendering_speed": "BALANCED", "style": "AUTO", "expand_prompt": True, "image_size": "square_hd"},
+        "docs": "https://docs.kie.ai/market/ideogram/v3-text-to-image",
+    },
+    {
+        "alias": "seedream3", "name": "Seedream 3.0",
+        "model": "bytedance/seedream", "price": "$0.0175 / image", "sort_price": 0.0175,
+        "defaults": {"image_size": "square_hd", "guidance_scale": 2.5},
+        "docs": "https://docs.kie.ai/market/seedream/seedream",
+    },
+    {
+        "alias": "nano-banana", "name": "Google Nano Banana",
+        "model": "google/nano-banana", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "1:1", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "format_field": "output_format", "source_field": "image_input",
+        "docs": "https://docs.kie.ai/market/google/nano-banana",
+    },
+    {
+        "alias": "nano-banana-2-lite", "name": "Google Nano Banana 2 Lite",
+        "model": "nano-banana-2-lite", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "auto", "resolution": "1K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "source_field": "image_input", "docs": "https://docs.kie.ai/market/google/nano-banana-2-lite",
+    },
+    {
+        "alias": "nano-banana-2-1", "name": "Google Nano Banana 2.1",
+        "model": "nano-banana-2-1", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"image_input": [], "aspect_ratio": "auto", "resolution": "1K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "source_field": "image_input", "docs": "https://docs.kie.ai/market/google/nanobanana-2-1",
+    },
+    {
+        "alias": "nano-banana-3", "name": "Google Nano Banana 3",
+        "model": "nano-banana-3", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"image_input": [], "aspect_ratio": "auto", "resolution": "1K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "source_field": "image_input", "supports_background": True,
+        "supports_transparent_background": True,
+        "transparent_formats": ("png", "webp"),
+        "docs": "https://docs.kie.ai/market/google/nano-banana-3",
+    },
+    {
+        "alias": "qwen21", "name": "Qwen Image 2.1",
+        "model": "qwen2-1/text-to-image", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "background": "opaque", "output_format": "png", "enhance_prompt": True},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_background": True, "supports_enhance": True,
+        "docs": "https://docs.kie.ai/market/qwen2-1/text-to-image",
+    },
+    {
+        "alias": "grok-image-2", "name": "Grok Imagine Image 2.0",
+        "model": "grok-imagine-image-2-0/text-to-image", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "1:1"}, "aspect_field": "aspect_ratio",
+        "docs": "https://docs.kie.ai/market/grok-imagine-image-2-0/text-to-image",
+    },
+    {
+        "alias": "gpt-image-1-5", "name": "GPT Image 1.5",
+        "model": "gpt-image/1.5-text-to-image", "price": "$0.02 / image", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "auto", "resolution": "1K"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution",
+        "docs": "https://docs.kie.ai/market/gpt-image/1-5-text-to-image",
+    },
+    {
+        "alias": "imagen4", "name": "Google Imagen 4",
+        "model": "google/imagen4", "price": "$0.02 / request", "sort_price": 0.02,
+        "defaults": {"aspect_ratio": "1:1", "negative_prompt": ""}, "aspect_field": "aspect_ratio",
+        "docs": "https://docs.kie.ai/market/google/imagen4",
+    },
+    {
+        "alias": "wan27-image", "name": "Wan 2.7 Image",
+        "model": "wan/2-7-image", "price": "$0.024 / image", "sort_price": 0.024,
+        "defaults": {"resolution": "2K", "n": 1}, "resolution_field": "resolution",
+        "source_field": "input_urls", "docs": "https://docs.kie.ai/market/wan/2-7-image",
+    },
+    {
+        "alias": "ideogram46-dev", "name": "Ideogram 4.6 Dev",
+        "model": "ideogram/v4-6-dev-text-to-image", "price": "$0.025 / image", "sort_price": 0.025,
+        "defaults": {"image_size": "auto", "enable_prompt_expansion": True},
+        "supports_seed": True,
+        "docs": "https://docs.kie.ai/market/ideogram/v4-6-dev-text-to-image",
+    },
+    {
+        "alias": "flux-kontext-pro", "name": "FLUX.1 Kontext Pro",
+        "model": "flux1-kontext", "price": "$0.025 / image (starting)", "sort_price": 0.025,
+        "defaults": {"model": "flux-kontext-pro", "enable_translation": True, "aspect_ratio": "1:1", "output_format": "jpeg", "prompt_upsampling": False},
+        "aspect_field": "aspect_ratio", "format_field": "output_format", "source_field": "input_image", "source_scalar": True,
+        "docs": "https://docs.kie.ai/flux-kontext-api/generate-or-edit-image",
+    },
+    {
+        "alias": "flux2-pro", "name": "FLUX 2 Pro",
+        "model": "flux-2/pro-text-to-image", "price": "$0.025 / image", "sort_price": 0.025,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "nsfw_checker": False},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/flux2/pro-text-to-image",
+    },
+    {
+        "alias": "gpt-image-2-6-economy", "name": "GPT Image 2.6 Economy",
+        "model": "gpt-image-2-6/economy-text-to-image", "price": "$0.025 / image", "sort_price": 0.025,
+        "defaults": {"aspect_ratio": "auto", "background": "auto", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",), "fixed_resolution": "1K",
+        "docs": "https://docs.kie.ai/market/gpt/gpt-image-2-6-economy-text-to-image",
+    },
+    {
+        "alias": "seedream5-lite", "name": "Seedream 5.0 Lite",
+        "model": "seedream/5-lite-text-to-image", "price": "$0.0275 / image", "sort_price": 0.0275,
+        "defaults": {"aspect_ratio": "1:1", "size": "2K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "size", "format_field": "output_format",
+        "docs": "https://docs.kie.ai/market/seedream/5-lite-text-to-image",
+    },
+    {
+        "alias": "qwen2", "name": "Qwen Image 2.0",
+        "model": "qwen2/text-to-image", "price": "$0.028 / image", "sort_price": 0.028,
+        "defaults": {"image_size": "16:9", "output_format": "png"},
+        "aspect_field": "image_size", "format_field": "output_format",
+        "docs": "https://docs.kie.ai/market/qwen2/text-to-image",
+    },
+    {
+        "alias": "gpt-image-2", "name": "GPT Image 2",
+        "model": "gpt-image-2-text-to-image", "price": "$0.03 / image", "sort_price": 0.03,
+        "defaults": {"aspect_ratio": "auto"}, "aspect_field": "aspect_ratio",
+        "docs": "https://docs.kie.ai/market/gpt/gpt-image-2-text-to-image",
+    },
+    {
+        "alias": "gpt-image-2-5-flare", "name": "GPT Image 2.5 Flare",
+        "model": "gpt-image-2-5-flare-text-to-image", "price": "$0.03 / image", "sort_price": 0.03,
+        "defaults": {"aspect_ratio": "auto", "resolution": "1K", "background": "auto", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",), "transparent_resolutions": ("1K",),
+        "docs": "https://docs.kie.ai/market/gpt-image-2-5-flare-text-to-image",
+    },
+    {
+        "alias": "gpt-image-2-5-sunburst", "name": "GPT Image 2.5 Sunburst",
+        "model": "gpt-image-2-5-sunburst-text-to-image", "price": "$0.03 / image", "sort_price": 0.03,
+        "defaults": {"aspect_ratio": "auto", "resolution": "1K", "background": "auto", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",), "transparent_resolutions": ("1K",),
+        "docs": "https://docs.kie.ai/market/gpt-image-2-5-sunburst-text-to-image",
+    },
+    {
+        "alias": "seedream45", "name": "Seedream 4.5",
+        "model": "seedream/4.5-text-to-image", "price": "$0.0325 / image", "sort_price": 0.0325,
+        "defaults": {"aspect_ratio": "1:1", "size": "2K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "size", "format_field": "output_format",
+        "docs": "https://docs.kie.ai/market/seedream/4-5-text-to-image",
+    },
+    {
+        "alias": "nano-banana-2", "name": "Google Nano Banana 2",
+        "model": "nano-banana-2", "price": "$0.04 / image", "sort_price": 0.04,
+        "defaults": {"image_input": [], "aspect_ratio": "auto", "resolution": "1K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "source_field": "image_input", "docs": "https://docs.kie.ai/market/google/nano-banana-2",
+    },
+    {
+        "alias": "wan27-image-pro", "name": "Wan 2.7 Image Pro",
+        "model": "wan/2-7-image-pro", "price": "$0.06 / image", "sort_price": 0.06,
+        "defaults": {"resolution": "2K", "n": 1}, "resolution_field": "resolution",
+        "source_field": "input_urls", "docs": "https://docs.kie.ai/market/wan/2-7-image-pro",
+    },
+    {
+        "alias": "flux2-flex", "name": "FLUX 2 Flex",
+        "model": "flux-2/flex-text-to-image", "price": "$0.07 / image", "sort_price": 0.07,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "nsfw_checker": False},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "supports_nsfw": True,
+        "docs": "https://docs.kie.ai/market/flux2/flex-text-to-image",
+    },
+    {
+        "alias": "nano-banana-pro", "name": "Google Nano Banana Pro",
+        "model": "nano-banana-pro", "price": "$0.09 / image", "sort_price": 0.09,
+        "defaults": {"image_input": [], "aspect_ratio": "1:1", "resolution": "1K", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "source_field": "image_input", "docs": "https://docs.kie.ai/market/google/nano-banana-pro",
+    },
+    {
+        "alias": "gpt-image-2-6-flare", "name": "GPT Image 2.6 Flare",
+        "model": "gpt-image-2-6/flare-text-to-image", "price": "$0.18 / 1M tokens (usage-based)", "sort_price": 999,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "quality": "medium", "background": "auto", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",), "transparent_resolutions": ("1K",),
+        "supports_quality": True,
+        "docs": "https://docs.kie.ai/market/gpt/gpt-image-2-6-flare-text-to-image",
+    },
+    {
+        "alias": "gpt-image-2-6-sunburst", "name": "GPT Image 2.6 Sunburst",
+        "model": "gpt-image-2-6/sunburst-text-to-image", "price": "$0.18 / 1M tokens (usage-based)", "sort_price": 999,
+        "defaults": {"aspect_ratio": "1:1", "resolution": "1K", "quality": "medium", "background": "auto", "output_format": "png"},
+        "aspect_field": "aspect_ratio", "resolution_field": "resolution", "format_field": "output_format",
+        "supports_background": True, "supports_transparent_background": True,
+        "transparent_formats": ("png",), "transparent_resolutions": ("1K",),
+        "supports_quality": True,
+        "docs": "https://docs.kie.ai/market/gpt/gpt-image-2-6-sunburst-text-to-image",
+    },
+]
+
+
+TRANSPARENT_BACKGROUND_GUIDANCE = """
+TRANSPARENT BACKGROUND INSTRUCTIONS FOR AI AGENTS
+
+Intent detection:
+- Treat requests such as transparent background, no background, background removed, isolated cut-out, sticker asset, logo asset, or product cut-out as a request for a genuinely transparent image background.
+- Do not confuse a transparent BACKGROUND with a transparent/translucent SUBJECT (glass, acrylic, water, etc.). Only make the subject itself translucent when the user asks for that.
+
+Model and API settings:
+- Select a catalogue model explicitly marked as supporting transparent backgrounds. Verified aliases include seedream55, nano-banana-3, GPT Image 2.5 Flare/Sunburst, and all three GPT Image 2.6 variants: gpt-image-2-6-flare, gpt-image-2-6-sunburst, and gpt-image-2-6-economy.
+- Set the API field background to "transparent". Prompt wording alone does not create an alpha channel.
+- Set output_format to PNG unless the selected model's catalogue metadata explicitly permits another alpha-capable format. Never choose JPEG for transparent output.
+- GPT Image 2.5 Flare/Sunburst and GPT Image 2.6 Flare/Sunburst support transparent output at 1K only. GPT Image 2.6 Economy is fixed at 1K and also supports transparent output.
+- When a user's explicitly selected model is not marked as supporting transparency, do not silently claim it will produce alpha. Explain the limitation; only switch to a supported model when the user has not fixed the model.
+
+Prompt-writing guidance:
+- Describe the subject, composition, pose, materials, lighting, and desired crop clearly.
+- Ask for the subject to be cleanly isolated with natural, well-defined edges and no surrounding scene or backdrop.
+- Do not ask for a white/black/colored backdrop or a checkerboard pattern. A checkerboard is only a visual convention and is not transparency.
+- Preserve useful subject details such as fine hair, glass edges, soft shadows, and semi-transparent edge detail where appropriate, while keeping the area outside the subject transparent.
+
+Validation:
+- Expect an image with a real alpha channel, not a flat image depicting a checkerboard.
+- PNG is the safest output format. Verify the downloaded file's alpha channel before treating it as a production-ready transparent asset.
+"""
+
+
+def image_generation_guidance(model_or_alias: str = "") -> str:
+    """Return AI-agent guidance, optionally tailored to one catalogue model."""
+    config = find_image_model(model_or_alias) if model_or_alias else None
+    if model_or_alias and config is None:
+        return (
+            f"Model '{model_or_alias}' tidak ada di katalog alias text-to-image. "
+            "Gunakan kie_list_image_models untuk melihat alias, lalu periksa dokumentasi model mentah.\n\n"
+            + TRANSPARENT_BACKGROUND_GUIDANCE
+        )
+    if config is None:
+        return TRANSPARENT_BACKGROUND_GUIDANCE
+
+    if config.get("supports_transparent_background"):
+        formats = ", ".join(config.get("transparent_formats", ("png",)))
+        resolutions = config.get("transparent_resolutions")
+        fixed_resolution = config.get("fixed_resolution")
+        if resolutions:
+            resolution_note = " Resolusi yang diizinkan untuk transparansi: " + ", ".join(resolutions) + "."
+        elif fixed_resolution:
+            resolution_note = f" Resolusi model tetap: {fixed_resolution}."
+        else:
+            resolution_note = " Ikuti rentang resolusi model."
+        capability = (
+            f"Model {config['name']} ({config['alias']}) mendukung transparent background native. "
+            f"API model ID: {config['model']}. Format alpha-capable yang diizinkan: {formats}."
+            + resolution_note
+        )
+    else:
+        capability = (
+            f"Model {config['name']} ({config['alias']}) TIDAK ditandai mendukung alpha/transparent background "
+            "di katalog lokal. Jangan mengirim background=transparent atau menjanjikan PNG transparan."
+        )
+    return capability + "\n\n" + TRANSPARENT_BACKGROUND_GUIDANCE
+
+
+def find_image_model(model_or_alias: str) -> dict[str, Any] | None:
+    """Resolve a short catalogue alias or an exact KIE image model ID."""
+    needle = (model_or_alias or "").strip().lower()
+    for item in IMAGE_MODEL_CATALOG:
+        if needle in (item["alias"].lower(), item["model"].lower()):
+            return item
+    return None
+
+
+def print_image_models() -> None:
+    """Print the image catalogue sorted by KIE's listed starting price."""
+    print("KIE.ai Text-to-Image models (starting prices, USD):")
+    print(f"{'ALIAS':<25} {'FROM':<34} {'TRANSPARENT':<13} {'MODEL ID'}")
+    print("-" * 112)
+    for item in sorted(IMAGE_MODEL_CATALOG, key=lambda x: (x["sort_price"], x["name"].lower())):
+        if item.get("supports_transparent_background"):
+            transparent = "yes"
+            if item.get("transparent_resolutions"):
+                transparent += " (1K only)"
+            elif item.get("fixed_resolution"):
+                transparent += f" (fixed {item['fixed_resolution']})"
+        else:
+            transparent = "no"
+        print(f"{item['alias']:<25} {item['price']:<34} {transparent:<18} {item['model']}")
+    print("\nGunakan: python kie.py --model ALIAS --prompt \"...\"")
+    print("Harga adalah tarif awal KIE; resolusi/varian dapat mengubah biaya.")
+    print("Schema lengkap: buka URL dokumentasi model di https://docs.kie.ai/market")
+    print("Daftar harga: https://kie.ai/pricing")
+    print("Untuk transparansi: pilih model bertanda yes, lalu gunakan --background transparent --output-format png.")
+
+
+def build_catalog_image_input(
+    args: argparse.Namespace,
+    model_config: dict[str, Any],
+    key: str,
+) -> tuple[str, dict[str, Any]]:
+    """Build conservative image input for a catalogue alias, allowing JSON overrides."""
+    input_data = dict(model_config.get("defaults") or {})
+    if args.input_json:
+        input_data.update(read_json_arg(args.input_json))
+
+    if args.prompt is not None:
+        input_data["prompt"] = args.prompt
+    if not isinstance(input_data.get("prompt"), str) or not input_data["prompt"].strip():
+        raise KieError(f"Model {model_config['alias']} membutuhkan --prompt atau prompt pada --input-json")
+
+    aspect_field = model_config.get("aspect_field")
+    if args.aspect:
+        if not aspect_field:
+            raise KieError(
+                f"Model {model_config['alias']} tidak memiliki pemetaan --aspect bawaan. "
+                "Atur field aspek di --input-json sesuai dokumentasi model."
+            )
+        input_data[aspect_field] = args.aspect
+
+    resolution_field = model_config.get("resolution_field")
+    if args.resolution:
+        if not resolution_field:
+            raise KieError(
+                f"Model {model_config['alias']} tidak memiliki pemetaan --resolution bawaan. "
+                "Atur resolusi di --input-json sesuai dokumentasi model."
+            )
+        selected_resolution = args.resolution
+        allowed_resolutions = model_config.get("resolution_values")
+        if allowed_resolutions and selected_resolution not in allowed_resolutions:
+            raise KieError(
+                f"Resolusi untuk {model_config['alias']} harus salah satu: "
+                + ", ".join(allowed_resolutions)
+            )
+        if model_config.get("resolution_case") == "lower":
+            selected_resolution = selected_resolution.lower()
+        input_data[resolution_field] = selected_resolution
+
+    format_field = model_config.get("format_field")
+    if args.output_format:
+        if not format_field:
+            raise KieError(
+                f"Model {model_config['alias']} tidak memiliki pemetaan --output-format bawaan. "
+                "Atur output_format di --input-json sesuai dokumentasi model."
+            )
+        input_data[format_field] = args.output_format
+
+    if args.background:
+        if not model_config.get("supports_background"):
+            raise KieError(f"Model {model_config['alias']} tidak mendukung pemetaan --background di katalog.")
+        input_data["background"] = args.background
+
+    # Transparent output needs an explicitly verified alpha-capable model and format.
+    if str(input_data.get("background", "")).lower() == "transparent":
+        if not model_config.get("supports_transparent_background"):
+            raise KieError(
+                f"Model {model_config['alias']} tidak ditandai mendukung transparent background/alpha channel. "
+                "Pilih model yang bertanda TRANSPARENT=yes pada --list-image-models."
+            )
+        allowed_resolutions = model_config.get("transparent_resolutions")
+        if allowed_resolutions:
+            resolution_field = model_config.get("resolution_field")
+            actual_resolution = input_data.get(resolution_field) if resolution_field else None
+            if actual_resolution not in allowed_resolutions:
+                raise KieError(
+                    f"Transparent background untuk {model_config['alias']} hanya mendukung resolusi: "
+                    + ", ".join(allowed_resolutions)
+                )
+        format_field = model_config.get("format_field")
+        if not format_field:
+            raise KieError(
+                f"Model {model_config['alias']} tidak memiliki field format yang terpetakan; "
+                "atur output_format di --input-json sesuai dokumentasi."
+            )
+        allowed_formats = tuple(x.lower() for x in model_config.get("transparent_formats", ("png",)))
+        actual_format = str(input_data.get(format_field, "png")).lower()
+        if actual_format not in allowed_formats:
+            raise KieError(
+                f"Transparent background untuk {model_config['alias']} memerlukan format "
+                + "/".join(allowed_formats)
+                + f"; format yang dipilih: {actual_format}."
+            )
+        input_data[format_field] = actual_format
+
+    if args.quality:
+        if not model_config.get("supports_quality"):
+            raise KieError(f"Model {model_config['alias']} tidak mendukung pemetaan --quality di katalog.")
+        input_data["quality"] = args.quality
+    if args.seed is not None:
+        if not model_config.get("supports_seed"):
+            raise KieError(f"Model {model_config['alias']} tidak mendukung --seed lewat katalog. Gunakan --input-json jika skema model menyediakan seed.")
+        input_data["seed"] = args.seed
+    if args.nsfw_checker:
+        if not model_config.get("supports_nsfw"):
+            raise KieError(f"Model {model_config['alias']} tidak mendukung --nsfw-checker lewat katalog.")
+        input_data["nsfw_checker"] = True
+    if args.num_images is not None:
+        count_field = model_config.get("count_field")
+        if not count_field:
+            raise KieError(f"Model {model_config['alias']} tidak memiliki parameter jumlah output pada katalog.")
+        minimum, maximum = model_config.get("count_range", (1, 4))
+        if model_config.get("alias") == "kling-image-4":
+            minimum, maximum = ((2, 10) if input_data.get("mode") == "series" else (1, 9))
+        if not minimum <= args.num_images <= maximum:
+            raise KieError(f"--num-images untuk {model_config['alias']} harus {minimum}-{maximum}.")
+        input_data[count_field] = args.num_images
+    if args.no_enhance:
+        if not model_config.get("supports_enhance"):
+            raise KieError(f"Model {model_config['alias']} tidak mendukung --no-enhance di katalog.")
+        input_data["enhance_prompt"] = False
+
+    if args.source:
+        source_field = args.source_field or model_config.get("source_field")
+        if not source_field:
+            raise KieError(
+                f"Model {model_config['alias']} ditampilkan sebagai endpoint text-to-image dan tidak punya "
+                "field --source bawaan. Gunakan endpoint image-to-image yang sesuai atau atur lewat --input-json."
+            )
+        uploaded = [upload_file(file_path, key) for file_path in args.source]
+        current = input_data.get(source_field)
+        if model_config.get("source_scalar"):
+            if len(uploaded) != 1:
+                raise KieError(f"Model {model_config['alias']} hanya menerima satu file lewat --source")
+            input_data[source_field] = uploaded[0]
+        elif current is None:
+            input_data[source_field] = uploaded
+        elif isinstance(current, list):
+            input_data[source_field] = current + uploaded
+        else:
+            raise KieError(f"Field {source_field} pada --input-json harus berupa array untuk --source")
+
+    return str(model_config["model"]), input_data
 
 ASPECTS_GENERAL = [
     "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9", "9:21"
@@ -393,6 +932,355 @@ def json_response(response: requests.Response, action: str) -> dict[str, Any]:
         )
     if not isinstance(payload, dict):
         raise KieError(f"{action}: bentuk respons tidak sesuai: {payload!r}")
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# Live KIE catalogue, pricing and availability checks.
+# Official CLI reference: https://kie.ai/cli
+# - Model catalogue: GET /api/v1/models (public catalogue or authenticated)
+# - Live pricing: official `kie-cli.mjs price [keyword] --json` command.
+#   We deliberately do not invent a public pricing REST endpoint.
+# ---------------------------------------------------------------------------
+KIE_MODELS_URL = f"{API_BASE}/api/v1/models"
+KIE_MODEL_SCHEMA_BASE = f"{API_BASE}/api/v1/models/"
+KIE_PRICING_PAGE_URL = "https://kie.ai/pricing?lang=en"
+KIE_OFFICIAL_CLI_URL = "https://kie.ai/cli/kie-cli.mjs"
+KIE_CREDIT_URL = f"{API_BASE}/api/v1/chat/credit"
+
+
+def _mapping_list_candidates(node: Any, depth: int = 0) -> list[dict[str, Any]]:
+    """Find likely model arrays in inconsistent API response envelopes."""
+    if depth > 6:
+        return []
+    if isinstance(node, list):
+        dicts = [x for x in node if isinstance(x, dict)]
+        if dicts and any(
+            any(k in x for k in ("id", "model", "model_id", "modelId", "slug", "name", "title"))
+            for x in dicts
+        ):
+            return dicts
+        for item in node:
+            found = _mapping_list_candidates(item, depth + 1)
+            if found:
+                return found
+    elif isinstance(node, dict):
+        preferred = ("models", "items", "list", "records", "data", "result")
+        for key in preferred:
+            if key in node:
+                found = _mapping_list_candidates(node[key], depth + 1)
+                if found:
+                    return found
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                found = _mapping_list_candidates(value, depth + 1)
+                if found:
+                    return found
+    return []
+
+
+def _normalise_model_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Map common KIE catalog field spellings to a stable local record."""
+    model_id = next((record.get(k) for k in ("model_id", "modelId", "id", "model", "slug", "key") if record.get(k) is not None), "")
+    name = next((record.get(k) for k in ("name", "title", "display_name", "displayName", "model_name") if record.get(k) is not None), model_id)
+    provider = next((record.get(k) for k in ("provider", "vendor", "company", "publisher") if record.get(k) is not None), "")
+    task = next((record.get(k) for k in ("task", "type", "category", "media_type", "mediaType") if record.get(k) is not None), "")
+    return {
+        "model_id": str(model_id or ""),
+        "name": str(name or model_id or "Unknown model"),
+        "provider": str(provider or ""),
+        "task": str(task or ""),
+        "description": str(record.get("description") or record.get("summary") or ""),
+        "raw": record,
+    }
+
+
+def fetch_live_models(api_key: str = "", task: str = "", provider: str = "", query: str = "", timeout: int = 30) -> list[dict[str, Any]]:
+    """Fetch current models from KIE's documented live model-list endpoint."""
+    headers = {"Accept": "application/json", "User-Agent": "kie-python-client/1.0"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    response = requests.get(KIE_MODELS_URL, headers=headers, timeout=timeout)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise KieError(f"KIE model catalogue returned non-JSON HTTP {response.status_code}: {(response.text or '')[:500]}") from exc
+    if response.status_code >= 400:
+        raise KieError(f"KIE model catalogue HTTP {response.status_code}: {payload}")
+    if isinstance(payload, dict) and payload.get("code") not in (None, 200, "200"):
+        raise KieError(f"KIE model catalogue error: {payload.get('msg') or payload}")
+    raw_models = _mapping_list_candidates(payload)
+    if not raw_models:
+        raise KieError("Tidak dapat menemukan array model pada respons /api/v1/models. Simpan respons mentah untuk pemeriksaan: " + json.dumps(payload, ensure_ascii=False)[:1200])
+    models = [_normalise_model_record(item) for item in raw_models]
+    models = [m for m in models if m["model_id"] or m["name"]]
+    if task:
+        needle = task.casefold()
+        models = [m for m in models if needle in (m["task"] + " " + m["description"] + " " + m["name"]).casefold()]
+    if provider:
+        needle = provider.casefold()
+        models = [m for m in models if needle in m["provider"].casefold()]
+    if query:
+        needle = query.casefold()
+        models = [m for m in models if needle in " ".join((m["model_id"], m["name"], m["provider"], m["task"], m["description"])).casefold()]
+    # Keep raw API order; only remove exact duplicate model IDs.
+    unique: dict[str, dict[str, Any]] = {}
+    for model in models:
+        unique[model["model_id"] or model["name"]] = model
+    return list(unique.values())
+
+
+class _PricingHTMLParser(HTMLParser):
+    """Small standard-library parser for server-rendered pricing table rows."""
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+        self.text_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        text = " ".join(data.split())
+        if not text:
+            return
+        self.text_parts.append(text)
+        if self._cell is not None:
+            self._cell.append(text)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in ("td", "th") and self._cell is not None and self._row is not None:
+            self._row.append(" ".join(self._cell).strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if self._row:
+                self.rows.append(self._row)
+            self._row = None
+            self._cell = None
+
+
+def _extract_json_from_cli_output(output: str) -> Any:
+    """Parse JSON even if a CLI prints a short status line before it."""
+    stripped = output.strip()
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        pass
+    starts = [i for i in (stripped.find("{"), stripped.find("[")) if i >= 0]
+    for start in sorted(starts):
+        try:
+            return json.loads(stripped[start:])
+        except json.JSONDecodeError:
+            continue
+    raise KieError("Output kie-cli.mjs --json bukan JSON yang dapat dibaca: " + stripped[:800])
+
+
+def _find_official_cli(explicit_path: str = "") -> Path | None:
+    candidates = [explicit_path, os.environ.get("KIE_CLI_PATH", ""), str(Path(__file__).resolve().with_name("kie-cli.mjs"))]
+    for candidate in candidates:
+        if candidate:
+            path = Path(candidate).expanduser()
+            if path.is_file():
+                return path.resolve()
+    return None
+
+
+def _run_official_price_cli(keyword: str = "", cli_path: str = "", timeout: int = 60) -> Any:
+    """Use KIE's own published price command when kie-cli.mjs is installed locally."""
+    path = _find_official_cli(cli_path)
+    if not path:
+        return None
+    node = shutil.which("node")
+    if not node:
+        raise KieError("kie-cli.mjs ditemukan tetapi Node.js tidak tersedia di PATH.")
+    command = [node, str(path), "price"]
+    if keyword:
+        command.append(keyword)
+    command.append("--json")
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    if completed.returncode != 0:
+        message = (completed.stderr or completed.stdout or "perintah price gagal").strip()
+        raise KieError(f"KIE official price command gagal (exit {completed.returncode}): {message[:1000]}")
+    return _extract_json_from_cli_output(completed.stdout)
+
+
+def _parse_pricing_html(html: str) -> list[dict[str, Any]]:
+    parser = _PricingHTMLParser()
+    parser.feed(html)
+    usd_re = re.compile(r"(?:from\s*)?\$\s*([0-9]+(?:\.[0-9]+)?)", re.I)
+    credits_re = re.compile(r"(?:from\s*)?([0-9]+(?:\.[0-9]+)?)\s*credits?", re.I)
+    results: list[dict[str, Any]] = []
+    for cells in parser.rows:
+        joined = " | ".join(cells)
+        usd = usd_re.search(joined)
+        if not usd or not cells:
+            continue
+        model_name = cells[0].strip()
+        if not model_name or model_name.casefold() in {"model", "models", "api pricing by model"}:
+            continue
+        credits = credits_re.search(joined)
+        if not credits and len(cells) > 2:
+            # Pricing table headings carry the unit, while the row cell often
+            # contains only e.g. "from 14 per image".
+            credits = re.search(r"(?:from\s*)?([0-9]+(?:\.[0-9]+)?)", cells[2], re.I)
+        options = re.search(r"\b([0-9]+)\s*(?:price\s*)?options?\b", joined, re.I)
+        if not options and len(cells) > 3:
+            options = re.fullmatch(r"\s*([0-9]+)\s*", cells[3])
+        results.append({
+            "model": model_name,
+            "usd_from": float(usd.group(1)),
+            "credits_from": float(credits.group(1)) if credits else None,
+            "price_options": int(options.group(1)) if options else None,
+            "source": KIE_PRICING_PAGE_URL,
+        })
+    # De-duplicate while preserving order; some page layouts repeat mobile/desktop tables.
+    dedup: dict[str, dict[str, Any]] = {}
+    for item in results:
+        dedup[item["model"].casefold()] = item
+    return list(dedup.values())
+
+
+def fetch_live_prices(keyword: str = "", cli_path: str = "", timeout: int = 45) -> Any:
+    """Get live prices via KIE's official CLI, or parse the public pricing table as fallback."""
+    cli_data = _run_official_price_cli(keyword=keyword, cli_path=cli_path, timeout=timeout)
+    if cli_data is not None:
+        return cli_data
+    response = requests.get(KIE_PRICING_PAGE_URL, headers={"User-Agent": "Mozilla/5.0 (compatible; KIE-Python-Price-Check/1.0)"}, timeout=timeout)
+    response.raise_for_status()
+    records = _parse_pricing_html(response.text)
+    if keyword:
+        needle = keyword.casefold()
+        records = [r for r in records if needle in r["model"].casefold()]
+    if not records:
+        raise KieError(
+            "Tidak bisa membaca tabel harga langsung dari halaman pricing. "
+            "Untuk hasil paling akurat, unduh kie-cli.mjs resmi ke folder yang sama dengan kie.py "
+            f"({KIE_OFFICIAL_CLI_URL}) atau atur KIE_CLI_PATH. Lalu jalankan --live-prices."
+        )
+    return records
+
+
+def fetch_model_schema(model_id: str, api_key: str = "", timeout: int = 30) -> Any:
+    """Fetch official live model input schema for an exact KIE model id/slug."""
+    if not model_id.strip():
+        raise KieError("Model ID/slug kosong.")
+    url = KIE_MODEL_SCHEMA_BASE + quote(model_id.strip().strip("/"), safe="/-_.") + "/schema"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    response = requests.get(url, headers=headers, timeout=timeout)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise KieError(f"Schema API returned non-JSON HTTP {response.status_code}: {(response.text or '')[:500]}") from exc
+    if response.status_code >= 400:
+        raise KieError(f"Schema model '{model_id}' tidak tersedia / HTTP {response.status_code}: {payload}")
+    return payload
+
+
+def check_live_model(model_name: str, api_key: str = "", timeout: int = 30) -> tuple[bool, list[dict[str, Any]]]:
+    """Check whether a model name or ID appears in KIE's current model catalogue."""
+    models = fetch_live_models(api_key=api_key, timeout=timeout)
+    needle = model_name.casefold().strip()
+    exact = [m for m in models if needle in (m["model_id"].casefold(), m["name"].casefold())]
+    matches = exact or [m for m in models if needle in (m["model_id"] + " " + m["name"]).casefold()]
+    return bool(matches), matches
+
+
+def _write_catalog_export(data: Any, output_path: str) -> str:
+    target = Path(output_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.suffix.lower() == ".csv":
+        if isinstance(data, dict):
+            rows = data.get("data") if isinstance(data.get("data"), list) else None
+            if rows is None:
+                rows = data.get("models") if isinstance(data.get("models"), list) else None
+            if rows is None:
+                rows = [data]
+        elif isinstance(data, list):
+            rows = data
+        else:
+            rows = [{"value": data}]
+        flattened = []
+        for row in rows:
+            if isinstance(row, dict):
+                flat = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in row.items() if k != "raw"}
+                flattened.append(flat)
+            else:
+                flattened.append({"value": row})
+        fieldnames = sorted({key for row in flattened for key in row})
+        with target.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames or ["value"])
+            writer.writeheader()
+            writer.writerows(flattened)
+    else:
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(target.resolve())
+
+
+def print_live_models(models: list[dict[str, Any]], as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(models, ensure_ascii=False, indent=2))
+        return
+    print(f"KIE live model catalogue: {len(models)} model(s)")
+    print(f"{'MODEL ID':<42} {'NAME':<32} {'PROVIDER':<18} TASK")
+    print("-" * 112)
+    for model in models:
+        print(f"{model['model_id'][:41]:<42} {model['name'][:31]:<32} {model['provider'][:17]:<18} {model['task']}")
+    print("\nSumber: GET https://api.kie.ai/api/v1/models | https://kie.ai/cli")
+
+
+def print_live_prices(data: Any, as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    records = data if isinstance(data, list) else _mapping_list_candidates(data)
+    if not records:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    rows = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("model") or item.get("name") or item.get("model_id") or item.get("id") or "?"
+        usd = item.get("usd_from", item.get("usd", item.get("price_usd", item.get("price", ""))))
+        credits = item.get("credits_from", item.get("credits", item.get("price_credits", "")))
+        options = item.get("price_options", item.get("options", ""))
+        rows.append((str(name), str(usd), str(credits), str(options)))
+    if not rows:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    print("KIE live model pricing")
+    print(f"{'MODEL':<42} {'USD FROM':<18} {'CREDITS FROM':<18} OPTIONS")
+    print("-" * 94)
+    for name, usd, credits, options in rows:
+        if usd and usd != "":
+            usd_text = usd if str(usd).startswith("$") else f"${usd}"
+        else:
+            usd_text = "-"
+        print(f"{name[:41]:<42} {usd_text:<18} {credits or '-':<18} {options or '-'}")
+    print("\nHarga live KIE; unit penagihan mengikuti model. Detail opsi: https://kie.ai/pricing")
+
+
+def fetch_credit_balance(api_key: str, timeout: int = 30) -> Any:
+    if not api_key:
+        raise KieError("Pengecekan saldo memerlukan KIE_API_KEY.")
+    response = requests.get(KIE_CREDIT_URL, headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"}, timeout=timeout)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise KieError(f"Credit API returned non-JSON HTTP {response.status_code}: {(response.text or '')[:500]}") from exc
+    if response.status_code >= 400:
+        raise KieError(f"Credit API HTTP {response.status_code}: {payload}")
+    if isinstance(payload, dict) and payload.get("code") not in (None, 200, "200"):
+        raise KieError(f"Credit API error: {payload.get('msg') or payload}")
     return payload
 
 
@@ -753,9 +1641,11 @@ def build_preset_input(args: argparse.Namespace, uploaded_sources: list[str]) ->
                 raise KieError("GPT Image 2.6 Economy hanya mendukung output png")
         if aspect not in GPT26_ASPECTS:
             raise KieError("Rasio tidak didukung GPT Image 2.6: " + aspect)
-        if args.background == "transparent" and variant != "economy":
-            if resolution != "1K" or out_format not in ("png", "webp", "gif"):
-                raise KieError("GPT Image 2.6 transparent untuk Flare/Sunburst hanya 1K dan png/webp/gif")
+        if args.background == "transparent":
+            if resolution != "1K":
+                raise KieError("GPT Image 2.6 transparent background hanya tersedia pada 1K; Economy memang tetap 1K")
+            if out_format != "png":
+                raise KieError("GPT Image 2.6 transparent background melalui preset hanya mendukung output PNG")
         return model, inp
 
     raise KieError(f"Preset tidak dikenal: {args.preset}")
@@ -765,13 +1655,27 @@ def print_presets() -> None:
     print("Preset siap pakai:")
     for name, item in PRESETS.items():
         print(f"  {name:<8} {item['description']}")
-    print("\nModel lain: gunakan --model MODEL_ID --input-json input.json")
+    print("\nText-to-image: gunakan --list-image-models untuk katalog alias, API ID, dan harga awal.")
+    print("Model Market lain: gunakan --model MODEL_ID --input-json input.json")
     print("Market: https://kie.ai/market")
     print("Dokumentasi: https://docs.kie.ai/market/quickstart")
 
 
 def print_examples() -> None:
     examples = {
+        "zimage.json": {
+            "prompt": "A cinematic product photo of a ceramic coffee cup on a wooden table",
+            "aspect_ratio": "16:9", "nsfw_checker": True,
+        },
+        "minimaxh3.json": {
+            "prompt": "A cozy bookstore cafe on a rainy evening",
+            "aspect_ratio": "16:9", "resolution": "2K", "output_format": "png",
+        },
+        "qwen3.json": {
+            "prompt": "A futuristic city at sunset, cinematic lighting, ultra detailed",
+            "resolution": "1K", "image_size": "16:9", "output_format": "png",
+            "prompt_extend": True, "nsfw_checker": False,
+        },
         "seedream55.json": {
             "prompt": "Premium product photography of a glass bottle on a clean studio set",
             "aspect_ratio": "16:9", "size": "2K", "output_format": "png", "background": "auto",
@@ -809,7 +1713,11 @@ def print_examples() -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         print()
     print("Command contoh:")
-    print("  python kie.py --model seedream/5-5-text-to-image --input-json seedream55.json")
+    print("  python kie.py --list-image-models")
+    print("  python kie.py --model zimage --prompt \"a product photo\"")
+    print("  python kie.py --model minimax-h3-image --input-json minimaxh3.json")
+    print("  python kie.py --model qwen3 --input-json qwen3.json")
+    print("  python kie.py --model seedream55 --input-json seedream55.json")
     print("  python kie.py --model nano-banana-2-1 --input-json nanobanana21.json")
     print("  python kie.py --model bytedance/seedance-2-5 --input-json seedance25.json")
     print("  python kie.py --model kling-4.0/reference-to-video --input-json kling40.json")
@@ -1335,6 +2243,65 @@ def run_mcp_server() -> None:
     mcp = FastMCP("kie-universal-media-llm")
 
     @mcp.tool()
+    def kie_list_image_models() -> str:
+        """List KIE text-to-image aliases, API IDs, starting USD prices, and verified transparent-background support."""
+        rows = ["KIE Text-to-Image models (starting prices, USD):"]
+        for item in sorted(IMAGE_MODEL_CATALOG, key=lambda x: (x["sort_price"], x["name"].lower())):
+            if item.get("supports_transparent_background"):
+                transparent = "YES"
+                if item.get("transparent_resolutions"):
+                    transparent += " (1K only)"
+                elif item.get("fixed_resolution"):
+                    transparent += f" (fixed {item['fixed_resolution']})"
+            else:
+                transparent = "no"
+            rows.append(f"- {item['alias']} | {item['name']} | {item['price']} | transparent={transparent} | {item['model']}")
+        rows.append("Prices are starting rates from https://kie.ai/pricing; model schemas: https://docs.kie.ai/market")
+        rows.append("For genuine alpha transparency, use a model marked transparent=YES and output_format=png (or its listed alpha-capable format).")
+        return "\n".join(rows)
+
+    @mcp.tool()
+    def kie_live_models(task: str = "", provider: str = "", query: str = "") -> str:
+        """Query KIE's live model catalogue. Optional filters: task, provider, or query. API key is optional for public catalogue access."""
+        try:
+            key = os.environ.get("KIE_API_KEY", "").strip()
+            models = fetch_live_models(api_key=key, task=task, provider=provider, query=query)
+            return json.dumps(models, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return f"ERROR KIE live models: {exc}"
+
+    @mcp.tool()
+    def kie_live_pricing(keyword: str = "") -> str:
+        """Read live KIE model prices in USD and credits. Uses the published KIE price command if kie-cli.mjs is installed beside this script or KIE_CLI_PATH is set; otherwise tries the public pricing page."""
+        try:
+            data = fetch_live_prices(keyword=keyword)
+            return json.dumps(data, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return f"ERROR KIE live pricing: {exc}"
+
+    @mcp.tool()
+    def kie_check_model_availability(model: str) -> str:
+        """Check whether a model ID or name appears in KIE's current live model catalogue."""
+        try:
+            available, matches = check_live_model(model, api_key=os.environ.get("KIE_API_KEY", "").strip())
+            return json.dumps({"query": model, "available": available, "matches": matches}, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return f"ERROR KIE model availability: {exc}"
+
+    @mcp.tool()
+    def kie_credit_balance() -> str:
+        """Check remaining KIE account credits. Requires KIE_API_KEY."""
+        try:
+            return json.dumps(fetch_credit_balance(os.environ.get("KIE_API_KEY", "").strip()), ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return f"ERROR KIE credit balance: {exc}"
+
+    @mcp.tool()
+    def kie_image_generation_guidance(model: str = "") -> str:
+        """Return AI-agent instructions for choosing models and generating real transparent-background images. Use this before generation when the user asks for a transparent background, a cut-out, or a no-background asset. Optionally pass a model alias to check its capability and restrictions."""
+        return image_generation_guidance(model)
+
+    @mcp.tool()
     def kie_list_chat_models() -> str:
         """List the built-in KIE chat models with protocol and indicative USD token prices."""
         rows = ["KIE LLM models (USD per 1M tokens; input / output):"]
@@ -1446,21 +2413,66 @@ def run_mcp_server() -> None:
     @mcp.tool()
     def kie_generate_media(
         model: str,
-        input_json: str,
+        input_json: str = "",
+        prompt: str = "",
+        aspect_ratio: str = "",
+        resolution: str = "",
+        output_format: str = "",
+        background: str = "",
+        quality: str = "",
+        seed: int | None = None,
+        num_images: int | None = None,
+        nsfw_checker: bool = False,
+        no_enhance: bool = False,
         output_dir: str = "results/",
         no_download: bool = False,
         timeout_seconds: int = 3600,
         poll_interval: float = 3.0,
     ) -> str:
-        """Run a KIE Market image/video/audio task. input_json must follow that model's documented input schema; @file:path uploads local files."""
+        """Run a KIE Market task. Use a text-to-image catalogue alias plus prompt, or a raw API model ID plus input_json. Advanced fields and @file:path placeholders are supported in input_json.
+
+        AI-AGENT INSTRUCTIONS FOR TRANSPARENT BACKGROUNDS:
+        - When the user asks for transparent background, no background, background removal, a cut-out, or an isolated sticker/logo/product asset, first check kie_image_generation_guidance or kie_list_image_models.
+        - Use only a model marked transparent=YES. The catalogue includes Seedream 5.5 (seedream55), Nano Banana 3 (nano-banana-3), GPT Image 2.5 Flare/Sunburst (1K only), and all GPT Image 2.6 variants: Flare (gpt-image-2-6-flare), Sunburst (gpt-image-2-6-sunburst), and Economy (gpt-image-2-6-economy).
+        - Pass background='transparent' and output_format='png'. Nano Banana 3 also permits WebP; PNG is the safest default. Never use JPEG for alpha output.
+        - The API background parameter is essential; saying 'transparent background' in the prompt alone is not enough.
+        - Describe the intended subject and ask for clean isolation, natural edges, and no backdrop. Do not request a fake checkerboard or solid white/black background.
+        - Do not confuse a transparent background with a translucent subject such as glass or water.
+        - If the user fixed a model that does not support transparency, explain the limitation instead of pretending the result will have alpha. Do not silently change the requested model.
+        - Respect model limits. GPT Image 2.5 Flare/Sunburst and GPT Image 2.6 Flare/Sunburst transparency are supported at 1K only. GPT Image 2.6 Economy is fixed at 1K and also supports transparency.
+        """
         key = os.environ.get("KIE_API_KEY", "").strip()
         if not key:
             return "ERROR: KIE_API_KEY environment variable is not set."
         try:
-            input_data = read_json_arg(input_json)
+            image_config = find_image_model(model)
+            if image_config:
+                build_args = argparse.Namespace(
+                    input_json=input_json or None,
+                    prompt=prompt or None,
+                    aspect=aspect_ratio or None,
+                    resolution=resolution or None,
+                    output_format=output_format or None,
+                    background=background or None,
+                    quality=quality or None,
+                    seed=seed,
+                    num_images=num_images,
+                    nsfw_checker=nsfw_checker,
+                    no_enhance=no_enhance,
+                    source=[],
+                    source_field=None,
+                )
+                resolved_model, input_data = build_catalog_image_input(build_args, image_config, key)
+            else:
+                if not input_json:
+                    return "ERROR: model ID bukan alias katalog; input_json wajib diisi sesuai dokumentasi model."
+                resolved_model = model
+                input_data = read_json_arg(input_json)
+                if prompt:
+                    input_data["prompt"] = prompt
             return run_media_generic(
                 key=key,
-                model=model,
+                model=resolved_model,
                 input_data=input_data,
                 out=output_dir,
                 no_download=no_download,
@@ -1479,6 +2491,13 @@ def make_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=(
             "MODE MEDIA (default):\n"
+            "  python kie.py --list-image-models\n"
+            '  python kie.py --model zimage --prompt "studio product photo"\n'
+            '  python kie.py --model seedream55 --prompt "studio product photo" --aspect 16:9 --resolution 2K\n'
+            '  python kie.py --model nano-banana-3 --prompt "product photo" --input-json options.json\n'
+            '  python kie.py --model gpt-image-2-6-flare --prompt "isolated product" --background transparent --resolution 1K --output-format png\n'
+            '  python kie.py --model gpt-image-2-6-sunburst --prompt "isolated product" --background transparent --resolution 1K --output-format png\n'
+            '  python kie.py --model gpt-image-2-6-economy --prompt "isolated product" --background transparent --output-format png\n'
             '  python kie.py --preset qwen21 --prompt "studio product photo" --source ref.jpg\n'
             '  python kie.py --model seedream/5-5-text-to-image --input-json seedream.json\n'
             "\nMODE CHAT:\n"
@@ -1489,7 +2508,16 @@ def make_parser() -> argparse.ArgumentParser:
             '  python kie.py --chat --model my-model --protocol openai-chat --base-url https://api.example.com/v1 --prompt "Halo"\n'
             "\nMODE MCP:\n"
             "  python kie.py --mcp\n"
-            "\nCek model dan harga:\n"
+            "\nCek model dan harga live:\n"
+            "  python kie.py --live-models\n"
+            "  python kie.py --live-models --task image --query seedream\n"
+            "  python kie.py --check-model kling-4-0/image\n"
+            "  python kie.py --live-prices\n"
+            "  python kie.py --check-price seedream\n"
+            "  python kie.py --model-schema kling-4-0/image\n"
+            "  python kie.py --balance\n"
+            "  python kie.py --export-live-prices prices.csv\n"
+            "  python kie.py --list-image-models\n"
             "  python kie.py --list-chat-models\n"
             "  python kie.py --pricing\n"
         ),
@@ -1505,21 +2533,35 @@ def make_parser() -> argparse.ArgumentParser:
     # Existing media arguments
     parser.add_argument("--list-presets", action="store_true", help="lihat preset image/video bawaan")
     parser.add_argument("--show-examples", action="store_true", help="tampilkan contoh JSON input media")
+    parser.add_argument("--list-image-models", action="store_true", help="list model text-to-image, alias, API ID, dan harga awal")
+    parser.add_argument("--live-models", "--list-live-models", action="store_true", help="ambil katalog model KIE live dari /api/v1/models; API key opsional")
+    parser.add_argument("--task", default="", help="filter katalog live berdasarkan task/kategori, mis. image, video, audio")
+    parser.add_argument("--provider", default="", help="filter katalog live berdasarkan provider")
+    parser.add_argument("--query", default="", help="kata kunci pencarian katalog live")
+    parser.add_argument("--check-model", metavar="MODEL", help="cek apakah model ID/nama tersedia pada katalog live KIE")
+    parser.add_argument("--live-prices", action="store_true", help="ambil harga model live (no API key); gunakan kie-cli.mjs resmi bila tersedia")
+    parser.add_argument("--check-price", metavar="KEYWORD", help="cari harga model tertentu dari katalog live")
+    parser.add_argument("--kie-cli-path", default="", help="lokasi kie-cli.mjs resmi; default: KIE_CLI_PATH atau file di folder script")
+    parser.add_argument("--model-schema", metavar="MODEL_ID", help="ambil schema input live untuk satu model KIE")
+    parser.add_argument("--balance", action="store_true", help="cek saldo kredit akun KIE (memerlukan KIE_API_KEY)")
+    parser.add_argument("--export-live-models", metavar="FILE", help="ekspor katalog live ke .json atau .csv")
+    parser.add_argument("--export-live-prices", metavar="FILE", help="ekspor harga live ke .json atau .csv")
+    parser.add_argument("--catalog-json", action="store_true", help="cetak hasil katalog/harga live sebagai JSON")
     parser.add_argument("--input-json", help="path JSON atau JSON inline untuk mode media")
     parser.add_argument("--prompt", help="prompt untuk preset/media atau pesan user pada mode chat")
     parser.add_argument("--source", nargs="*", default=[], metavar="FILE", help="file lokal untuk media preset atau --source-field mode universal")
-    parser.add_argument("--source-field", default="image_urls", help="nama field input JSON untuk --source mode media")
+    parser.add_argument("--source-field", default=None, help="nama field array input JSON untuk --source (mengganti field bawaan alias model)")
     parser.add_argument("--mask", help="file mask lokal untuk preset yang mendukungnya")
     parser.add_argument("--markup", help="file atau URL markup untuk GPT Image 2.6")
     parser.add_argument("--variant", choices=["sunburst", "flare", "economy"], help="varian GPT Image preset")
     parser.add_argument("--aspect", help="aspect ratio; aturan mengikuti model media")
-    parser.add_argument("--resolution", choices=["1K", "2K", "4K"], help="resolusi media; aturan mengikuti model")
+    parser.add_argument("--resolution", choices=["1K", "1.5K", "2K", "3K", "4K", "8K"], help="resolusi media; aturan mengikuti model")
     parser.add_argument("--quality", choices=["low", "medium", "high", "xhigh", "max", "auto"], help="quality GPT Image 2.6")
-    parser.add_argument("--background", choices=["opaque", "transparent", "auto"], help="background jika didukung model media")
+    parser.add_argument("--background", choices=["opaque", "transparent", "auto"], help="background; transparent memerlukan model bertanda support alpha dan PNG/WebP sesuai model")
     parser.add_argument("--output-format", choices=["png", "jpeg", "webp", "gif", "svg"], help="format output jika didukung model media")
     parser.add_argument("--width", type=int, help="width khusus FLUX 3")
     parser.add_argument("--height", type=int, help="height khusus FLUX 3")
-    parser.add_argument("--num-images", type=int, help="jumlah gambar FLUX 3 (1-4)")
+    parser.add_argument("--num-images", type=int, help="jumlah output jika model mendukung (mis. FLUX 3 Klein atau Kling Image 4.0)")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--no-enhance", action="store_true", help="matikan prompt enhancement jika didukung")
     parser.add_argument("--nsfw-checker", action="store_true", help="aktifkan filter tambahan jika didukung")
@@ -1566,8 +2608,55 @@ def main() -> int:
     if args.mcp:
         args.mode = "mcp"
 
+    # Live catalogue and pricing operations do not require API credentials,
+    # except balance. These commands are handled before media/chat dispatch.
+    public_catalog_action = any((
+        args.live_models, args.check_model, args.live_prices, args.check_price,
+        args.model_schema, args.balance, args.export_live_models, args.export_live_prices,
+    ))
+    if public_catalog_action:
+        try:
+            key = (args.api_key or os.environ.get("KIE_API_KEY", "")).strip()
+            if args.live_models or args.export_live_models:
+                models = fetch_live_models(api_key=key, task=args.task, provider=args.provider, query=args.query, timeout=args.timeout)
+                if args.export_live_models:
+                    print(f"Katalog model tersimpan: {_write_catalog_export(models, args.export_live_models)}")
+                else:
+                    print_live_models(models, as_json=args.catalog_json)
+            if args.check_model:
+                available, matches = check_live_model(args.check_model, api_key=key, timeout=args.timeout)
+                print(f"Model '{args.check_model}': {'TERSEDIA' if available else 'TIDAK DITEMUKAN'}")
+                if matches:
+                    print_live_models(matches, as_json=args.catalog_json)
+            if args.live_prices or args.check_price or args.export_live_prices:
+                keyword = args.check_price or ""
+                prices = fetch_live_prices(keyword=keyword, cli_path=args.kie_cli_path, timeout=args.timeout)
+                if args.export_live_prices:
+                    print(f"Harga live tersimpan: {_write_catalog_export(prices, args.export_live_prices)}")
+                else:
+                    print_live_prices(prices, as_json=args.catalog_json)
+            if args.model_schema:
+                schema = fetch_model_schema(args.model_schema, api_key=key, timeout=args.timeout)
+                if args.out and args.out != "results/" and Path(args.out).suffix.lower() in (".json", ".txt"):
+                    target = Path(args.out).expanduser()
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8")
+                    print(f"Schema tersimpan: {target.resolve()}")
+                else:
+                    print(json.dumps(schema, ensure_ascii=False, indent=2))
+            if args.balance:
+                balance = fetch_credit_balance(key, timeout=args.timeout)
+                print(json.dumps(balance, ensure_ascii=False, indent=2))
+            return 0
+        except (KieError, requests.RequestException, OSError, subprocess.SubprocessError) as exc:
+            print(f"\nERROR katalog KIE: {exc}", file=sys.stderr)
+            return 1
+
     if args.list_presets:
         print_presets()
+        return 0
+    if args.list_image_models:
+        print_image_models()
         return 0
     if args.show_examples:
         print_examples()
@@ -1640,7 +2729,8 @@ def main() -> int:
                 )
             return 0
 
-        # Media mode: preserve the original preset and generic Market workflow.
+        # Media mode: keep legacy presets and generic model IDs, while allowing
+        # short aliases from the built-in text-to-image catalogue.
         file_cache: dict[str, str] = {}
         if args.preset:
             if not args.prompt:
@@ -1650,23 +2740,31 @@ def main() -> int:
             model, input_data = build_preset_input(args, uploaded)
         else:
             if not args.model:
-                parser.error("mode media membutuhkan --preset atau --model (atau gunakan --list-presets)")
-            if not args.input_json:
-                parser.error("mode media dengan --model membutuhkan --input-json")
-            input_data = read_json_arg(args.input_json)
-            if args.prompt is not None:
-                input_data["prompt"] = args.prompt
-            if args.source:
-                uploaded = [upload_file(path, key) for path in args.source]
-                old_value = input_data.get(args.source_field)
-                if old_value is None:
-                    input_data[args.source_field] = uploaded
-                elif isinstance(old_value, list):
-                    input_data[args.source_field] = old_value + uploaded
-                else:
-                    raise KieError(f"Field {args.source_field} pada JSON harus berupa array agar --source bisa ditambahkan")
-            input_data = resolve_file_placeholders(input_data, key, file_cache)
-            model = args.model.strip()
+                parser.error("mode media membutuhkan --preset atau --model (atau gunakan --list-image-models)")
+            image_model_config = find_image_model(args.model)
+            if image_model_config:
+                model, input_data = build_catalog_image_input(args, image_model_config, key)
+                log(f"Alias model: {image_model_config['alias']} -> {model}")
+            else:
+                if not args.input_json:
+                    parser.error("model ID Market mentah membutuhkan --input-json; alias bawaan bisa langsung memakai --prompt")
+                input_data = read_json_arg(args.input_json)
+                if args.prompt is not None:
+                    input_data["prompt"] = args.prompt
+                if args.source:
+                    uploaded = [upload_file(path, key) for path in args.source]
+                    source_field = args.source_field or "image_urls"
+                    old_value = input_data.get(source_field)
+                    if old_value is None:
+                        input_data[source_field] = uploaded
+                    elif isinstance(old_value, list):
+                        input_data[source_field] = old_value + uploaded
+                    else:
+                        raise KieError(f"Field {source_field} pada JSON harus berupa array agar --source bisa ditambahkan")
+                input_data = resolve_file_placeholders(input_data, key, file_cache)
+                model = args.model.strip()
+
+        input_data = resolve_file_placeholders(input_data, key, file_cache)
 
         if not model:
             raise KieError("Model ID kosong")

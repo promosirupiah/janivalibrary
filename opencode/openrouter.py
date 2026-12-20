@@ -21,7 +21,9 @@ API KEY
 -------
 - Set OPENROUTER_API_KEY in the environment or a .env file beside this script.
 - Never hardcode or print the API key.
-- OpenRouter API: https://openrouter.ai/api/v1/chat/completions
+- Chat API: https://openrouter.ai/api/v1/chat/completions
+- Text-to-speech API: POST https://openrouter.ai/api/v1/audio/speech
+- TTS voice metadata: GET https://openrouter.ai/api/v1/audio/speech/models/{author}/{slug}
 - Live provider discovery: GET /api/v1/models/{author}/{slug}/endpoints.
   This endpoint requires an authorized Bearer key; OpenRouter documents HTTP 403
   with "Only management keys can perform this operation" when the key lacks access.
@@ -128,6 +130,9 @@ MCP tools:
 - openrouter_list_free_models: show the bundled free-model snapshot and usage notes.
 - openrouter_live_free_models: discover current $0 input/$0 output text models
   that expose the OpenAI-compatible Chat Completions endpoint.
+- openrouter_list_indonesian_tts_models: list Indonesian-capable TTS models and price snapshot.
+- openrouter_list_tts_voices: discover supported voices/formats for a TTS model.
+- openrouter_text_to_speech: generate audio from text and save it on the MCP host.
 
 FREE MODEL NOTES (OpenRouter snapshot checked 2026-12-03)
 ---------------------------------------------------------
@@ -1203,6 +1208,433 @@ async def openrouter_live_models(query: str = "", max_results: int = 20, sort: s
     return "\n".join(output)
 
 
+
+# ---------------------------------------------------------------------------
+# TEXT-TO-SPEECH CATALOG AND API
+# Price snapshot checked 2026-12-20. TTS pricing uses different units by model:
+# token-based for Qwen/Gemini and character-based for ElevenLabs.
+# Re-check OpenRouter model pages before production budgeting.
+# ---------------------------------------------------------------------------
+TTS_SNAPSHOT_DATE = "2026-12-20"
+TTS_DEFAULT_MODEL = "qwen/qwen-audio-3.1-tts-flash"
+INDONESIAN_TTS_MODELS: list[dict[str, Any]] = [
+    {
+        "alias": "qwen-audio-3-1-tts-flash-id",
+        "id": "qwen/qwen-audio-3.1-tts-flash",
+        "name": "Qwen Audio 3.1 TTS Flash",
+        "provider": "alibaba",
+        "price": "$0.23 / 1M input text tokens · $1.87 / 1M output audio tokens",
+        "language": "Indonesian voice available (embun_id)",
+        "voice": "qwen-audio-3.1-tts-flash-embun_id",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "gemini-3-8-flash-lite-tts-id",
+        "id": "google/gemini-3.8-flash-lite-tts",
+        "name": "Google Gemini 3.8 Flash Lite TTS",
+        "provider": "google-ai-studio",
+        "price": "$0.50 / 1M input tokens · $6.00 / 1M output audio tokens",
+        "language": "103 languages, including Indonesian",
+        "voice": "Zephyr",
+        "format": "wav",
+        "extension": "wav",
+    },
+    {
+        "alias": "gemini-3-8-flash-tts-id",
+        "id": "google/gemini-3.8-flash-tts",
+        "name": "Google Gemini 3.8 Flash TTS",
+        "provider": "google-ai-studio",
+        "price": "$0.50 / 1M input tokens · $9.00 / 1M output audio tokens",
+        "language": "132 languages, including Indonesian",
+        "voice": "Zephyr",
+        "format": "wav",
+        "extension": "wav",
+    },
+    {
+        "alias": "gemini-3-1-flash-tts-preview-id",
+        "id": "google/gemini-3.1-flash-tts-preview",
+        "name": "Google Gemini 3.1 Flash TTS Preview",
+        "provider": "google-vertex/us-central1",
+        "price": "$1.00 / 1M input text tokens · $20.00 / 1M output audio tokens",
+        "language": "70+ languages, including Indonesian",
+        "voice": "Zephyr",
+        "format": "pcm",
+        "extension": "pcm",
+    },
+    {
+        "alias": "gemini-2-5-flash-tts-id",
+        "id": "google/gemini-2.5-flash-tts",
+        "name": "Google Gemini 2.5 Flash TTS",
+        "provider": "google-ai-studio",
+        "price": "$0.50 / 1M input text tokens · $10.00 / 1M output audio tokens",
+        "language": "Gemini TTS language list includes Indonesian (id-ID)",
+        "voice": "Zephyr",
+        "format": "wav",
+        "extension": "wav",
+    },
+    {
+        "alias": "gemini-2-5-pro-tts-id",
+        "id": "google/gemini-2.5-pro-tts",
+        "name": "Google Gemini 2.5 Pro TTS",
+        "provider": "google-vertex/global",
+        "price": "$1.00 / 1M input text tokens · $20.00 / 1M output audio tokens",
+        "language": "Gemini TTS language list includes Indonesian (id-ID)",
+        "voice": "Zephyr",
+        "format": "wav",
+        "extension": "wav",
+    },
+    {
+        "alias": "eleven-flash-v2-5-id",
+        "id": "elevenlabs/eleven-flash-v2.5",
+        "name": "ElevenLabs Flash v2.5",
+        "provider": "elevenlabs",
+        "price": "$40.00 / 1M characters",
+        "language": "32 languages, including Indonesian",
+        "voice": "george",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "eleven-v4-turbo-id",
+        "id": "elevenlabs/eleven-v4-turbo",
+        "name": "ElevenLabs v4 Turbo",
+        "provider": "elevenlabs",
+        "price": "$40.00 / 1M characters",
+        "language": "90+ languages, including Indonesian",
+        "voice": "george",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "eleven-v3-id",
+        "id": "elevenlabs/eleven-v3",
+        "name": "ElevenLabs v3",
+        "provider": "elevenlabs",
+        "price": "$80.00 / 1M characters",
+        "language": "70+ languages, including Indonesian",
+        "voice": "george",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "eleven-v4-id",
+        "id": "elevenlabs/eleven-v4",
+        "name": "ElevenLabs v4",
+        "provider": "elevenlabs",
+        "price": "$80.00 / 1M characters",
+        "language": "90+ languages, including Indonesian",
+        "voice": "george",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "speechify-simba-3-5-id",
+        "id": "speechify/simba-3.5",
+        "name": "Speechify Simba 3.5",
+        "provider": "speechify",
+        "price": "$15.00 / 1M characters",
+        "language": "48 languages, including Indonesian",
+        "voice": "geffen_32",
+        "format": "mp3",
+        "extension": "mp3",
+        "language_parameter": "language",
+    },
+    {
+        "alias": "microsoft-mai-voice-2-1-flash-id",
+        "id": "microsoft/mai-voice-2.1-flash",
+        "name": "Microsoft MAI-Voice-2.1-Flash",
+        "provider": "azure",
+        "price": "$15.00 / 1M characters",
+        "language": "23 languages, including Indonesian; choose an id-ID voice",
+        "voice": "",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "microsoft-mai-voice-2-1-id",
+        "id": "microsoft/mai-voice-2.1",
+        "name": "Microsoft MAI-Voice-2.1",
+        "provider": "azure",
+        "price": "$22.00 / 1M characters",
+        "language": "23 languages, including Indonesian; choose an id-ID voice",
+        "voice": "",
+        "format": "mp3",
+        "extension": "mp3",
+    },
+    {
+        "alias": "xai-grok-voice-tts-1-id",
+        "id": "x-ai/grok-voice-tts-1.0",
+        "name": "Grok Voice TTS 1.0",
+        "provider": "xai",
+        "price": "$15.00 / 1M characters",
+        "language": "20 languages, including Indonesian",
+        "voice": "eve",
+        "format": "mp3",
+        "extension": "mp3",
+        "language_parameter": "language_code",
+    },
+    {
+        "alias": "bytedance-seed-tts-3-id",
+        "id": "bytedance-seed/seed-tts-3-0",
+        "name": "ByteDance Seed-TTS 3.0",
+        "provider": "seed",
+        "price": "$20.00 / 1M characters",
+        "language": "100+ languages, including Indonesian",
+        "voice": "multi_male_mpho_v3_uranus_bigtts",
+        "format": "mp3",
+        "extension": "mp3",
+        "language_parameter": "language_code",
+    },
+    {
+        "alias": "fish-audio-s3-pro-free-id",
+        "id": "fish-audio/s3-pro:free",
+        "name": "Fish Audio S3 Pro (free)",
+        "provider": "fish-audio",
+        "price": "Free ($0 model price)",
+        "language": "68 languages; Indonesian is in the fluent tier",
+        "voice": "",
+        "voice_optional": True,
+        "format": "mp3",
+        "extension": "mp3",
+    },
+]
+
+
+def resolve_tts_model(model: str | None = None) -> tuple[str, dict[str, Any] | None]:
+    """Resolve a configured Indonesian TTS alias or pass through an OpenRouter model ID."""
+    requested = (model or TTS_DEFAULT_MODEL).strip()
+    if not requested:
+        requested = TTS_DEFAULT_MODEL
+    for item in INDONESIAN_TTS_MODELS:
+        if requested in {item["alias"], item["id"]}:
+            return item["id"], item
+    if "/" not in requested:
+        raise ValueError(
+            f"Model TTS `{requested}` tidak dikenal. Gunakan alias/model ID dari --tts-models."
+        )
+    return requested, None
+
+
+def list_indonesian_tts_models(query: str = "", max_results: int = 50) -> str:
+    """List the curated Indonesian-capable TTS models and dated price snapshot."""
+    needle = query.casefold().strip()
+    rows = [
+        item for item in INDONESIAN_TTS_MODELS
+        if not needle or needle in " ".join(item.values()).casefold()
+    ]
+    rows = rows[:max(1, min(100, int(max_results)))]
+    lines = [
+        f"OpenRouter Indonesian TTS model catalog (price snapshot: {TTS_SNAPSHOT_DATE})",
+        "Prices are USD; token-priced and character-priced models use different billing units.",
+        "The listed voice is a starting/default voice. Use --tts-voices to fetch live supported voices.",
+    ]
+    for item in rows:
+        if item.get("voice"):
+            voice_label = item["voice"]
+        elif item.get("voice_optional"):
+            voice_label = "opsional; model dapat memilih suara otomatis"
+        else:
+            voice_label = "pilih ID voice via --tts-voices"
+        lines.append(
+            f"- {item['name']} | alias `{item['alias']}` | API ID `{item['id']}`\n"
+            f"  Price: {item['price']}\n"
+            f"  Language: {item['language']}\n"
+            f"  Suggested voice/format: `{voice_label}` / `{item['format']}`"
+        )
+    if not rows:
+        lines.append(f"Tidak ada model TTS yang cocok dengan query {query!r}.")
+    lines.extend([
+        "",
+        "Price note: provider routing, text/audio tokenization, usage tiers, and OpenRouter prices can change.",
+        "For current voice/format capabilities, query the live TTS model metadata endpoint.",
+    ])
+    return "\n".join(lines)
+
+
+async def fetch_tts_model_metadata(model_id: str) -> dict[str, Any]:
+    """Fetch live voice/format metadata from OpenRouter's TTS model endpoint."""
+    if "/" not in model_id:
+        raise ValueError("Model ID TTS harus berbentuk author/slug.")
+    author, slug = model_id.split("/", 1)
+    cfg = load_config()
+    url = f"{cfg['base_url']}/audio/speech/models/{author}/{slug}"
+    headers = {"Authorization": f"Bearer {api_key()}"}
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        response = await client.get(url, headers=headers)
+        if response.is_error:
+            raise RuntimeError(
+                f"OpenRouter TTS model metadata HTTP {response.status_code}: {response.text[:2000]}"
+            )
+        result = response.json()
+    data = result.get("data", result) if isinstance(result, dict) else result
+    if isinstance(data, list):
+        data = next((row for row in data if row.get("id") == model_id), {})
+    if not isinstance(data, dict):
+        raise RuntimeError("Format metadata TTS dari OpenRouter tidak dikenali.")
+    return data
+
+
+def _speech_parameters(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Extract speech parameters from the model-level or first endpoint metadata."""
+    outputs = metadata.get("output_modalities") or []
+    if not outputs:
+        for endpoint in metadata.get("endpoints") or []:
+            outputs = endpoint.get("output_modalities") or []
+            if outputs:
+                break
+    for output in outputs:
+        if isinstance(output, dict) and output.get("type") == "speech":
+            return output.get("supported_parameters") or {}
+    return {}
+
+
+async def openrouter_list_tts_voices(model: str) -> str:
+    """Show live supported voices, audio formats and speed range for one TTS model."""
+    model_id, item = resolve_tts_model(model)
+    metadata = await fetch_tts_model_metadata(model_id)
+    params = _speech_parameters(metadata)
+    if not params:
+        raise RuntimeError(f"Metadata `{model_id}` tidak memuat parameter output speech.")
+    lines = [
+        f"Live TTS capabilities: `{model_id}`",
+        f"Name: {metadata.get('name') or (item or {}).get('name') or model_id}",
+    ]
+    supported_voices = metadata.get("supported_voices") or metadata.get("voices")
+    if supported_voices:
+        if isinstance(supported_voices, list):
+            lines.append("- supported_voices: " + ", ".join(str(v) for v in supported_voices))
+        else:
+            lines.append("- supported_voices: " + safe_text(supported_voices))
+    for field in ("voice", "response_format", "speed", "instructions", "language_code", "language"):
+        value = params.get(field)
+        if value is None:
+            continue
+        if isinstance(value, dict):
+            if value.get("type") == "enum":
+                rendered = ", ".join(str(v) for v in value.get("values") or [])
+            elif value.get("type") == "range":
+                rendered = f"{value.get('min', '?')}–{value.get('max', '?')}"
+            else:
+                rendered = safe_text(value)
+        else:
+            rendered = safe_text(value)
+        lines.append(f"- {field}: {rendered}")
+    return "\n".join(lines)
+
+
+async def openrouter_text_to_speech(
+    text: str,
+    model: str = "",
+    voice: str = "",
+    output_file: str = "",
+    response_format: str = "",
+    language_code: str = "id",
+    extra_body_json: str = "",
+) -> str:
+    """Generate speech through OpenRouter /audio/speech and save the returned audio bytes."""
+    speech_text = text.strip()
+    if not speech_text:
+        raise ValueError("Teks TTS tidak boleh kosong.")
+    model_id, catalog_item = resolve_tts_model(model)
+    selected_voice = voice.strip() or ((catalog_item or {}).get("voice") or "")
+    selected_format = response_format.strip().lower() or ((catalog_item or {}).get("format") or "mp3")
+    if not selected_voice and not (catalog_item or {}).get("voice_optional", False):
+        raise ValueError(
+            f"Voice belum ditentukan untuk `{model_id}`. Jalankan --tts-voices MODEL lalu isi --tts-voice."
+        )
+    if selected_format not in {"mp3", "wav", "pcm"}:
+        raise ValueError("Format TTS yang didukung script: mp3, wav, pcm.")
+
+    payload: dict[str, Any] = {
+        "model": model_id,
+        "input": speech_text,
+        "response_format": selected_format,
+    }
+    if selected_voice:
+        payload["voice"] = selected_voice
+    if catalog_item and catalog_item.get("language_parameter"):
+        payload[catalog_item["language_parameter"]] = language_code or "id"
+    if catalog_item and catalog_item.get("provider"):
+        provider: dict[str, Any] = {"only": [catalog_item["provider"]]}
+        if catalog_item["provider"] == "elevenlabs":
+            provider["options"] = {"elevenlabs": {"language_code": language_code or "id"}}
+        payload["provider"] = provider
+
+    if extra_body_json.strip():
+        try:
+            extra = json.loads(extra_body_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"extra_body_json bukan JSON valid: {exc}") from exc
+        if not isinstance(extra, dict):
+            raise ValueError("extra_body_json harus berupa object JSON.")
+        # Allow additional model-specific controls (for example speed/instructions),
+        # while keeping the required model/text/voice/format fields authoritative.
+        payload.update(extra)
+        payload["model"] = model_id
+        payload["input"] = speech_text
+        if selected_voice:
+            payload["voice"] = selected_voice
+        else:
+            payload.pop("voice", None)
+        payload["response_format"] = selected_format
+        if catalog_item and catalog_item.get("language_parameter"):
+            payload[catalog_item["language_parameter"]] = language_code or "id"
+        if catalog_item and catalog_item.get("provider") == "elevenlabs":
+            current_provider = payload.get("provider")
+            if not isinstance(current_provider, dict):
+                current_provider = {}
+            options = current_provider.get("options")
+            if not isinstance(options, dict):
+                options = {}
+            eleven_options = options.get("elevenlabs")
+            if not isinstance(eleven_options, dict):
+                eleven_options = {}
+            eleven_options.setdefault("language_code", language_code or "id")
+            options["elevenlabs"] = eleven_options
+            current_provider["options"] = options
+            current_provider.setdefault("only", [catalog_item["provider"]])
+            payload["provider"] = current_provider
+
+    cfg = load_config()
+    headers = {
+        "Authorization": f"Bearer {api_key()}",
+        "Content-Type": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True) as client:
+        response = await client.post(
+            f"{cfg['base_url']}/audio/speech", headers=headers, json=payload
+        )
+        if response.is_error:
+            body = response.text[:3000]
+            raise RuntimeError(f"OpenRouter TTS HTTP {response.status_code}: {body}")
+        audio_bytes = response.content
+        if not audio_bytes:
+            raise RuntimeError("OpenRouter mengembalikan audio kosong.")
+        content_type = response.headers.get("content-type", "").lower()
+        if "application/json" in content_type:
+            raise RuntimeError(f"OpenRouter mengembalikan JSON, bukan audio: {response.text[:2000]}")
+        generation_id = response.headers.get("x-generation-id", "")
+
+    extension = "pcm" if selected_format == "pcm" else selected_format
+    target = Path(output_file).expanduser() if output_file else Path(f"speech.{extension}")
+    if target.suffix.lower() != f".{extension}":
+        target = target.with_suffix(f".{extension}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(audio_bytes)
+    details = [
+        f"TTS selesai: {target.resolve()}",
+        f"Model: {model_id}",
+        f"Voice: {selected_voice}",
+        f"Format: {selected_format}",
+        f"Ukuran audio: {len(audio_bytes):,} bytes",
+    ]
+    if generation_id:
+        details.append(f"Generation ID: {generation_id}")
+    return "\n".join(details)
+
+
+
 async def run_cli_chat(args: argparse.Namespace) -> int:
     messages = build_messages(args.prompt or "", args.system or "", args.messages_json or "")
     if args.image or args.folder:
@@ -1372,6 +1804,42 @@ def run_mcp_server() -> None:
         except Exception as exc:
             return f"ERROR OpenRouter live free models: {exc}"
 
+    @server.tool(name="openrouter_list_indonesian_tts_models")
+    def openrouter_list_indonesian_tts_models_tool(query: str = "", max_results: int = 50) -> str:
+        """Daftar model Text-to-Speech OpenRouter yang mendukung Bahasa Indonesia beserta harga snapshot."""
+        try:
+            return list_indonesian_tts_models(query, max_results)
+        except Exception as exc:
+            return f"ERROR OpenRouter TTS model list: {exc}"
+
+    @server.tool(name="openrouter_list_tts_voices")
+    async def openrouter_list_tts_voices_tool(model: str) -> str:
+        """Ambil daftar voice, format audio, dan opsi kecepatan live untuk satu model TTS."""
+        try:
+            return await openrouter_list_tts_voices(model)
+        except Exception as exc:
+            return f"ERROR OpenRouter TTS voices: {exc}"
+
+    @server.tool(name="openrouter_text_to_speech")
+    async def openrouter_text_to_speech_tool(
+        text: str,
+        model: str = "",
+        voice: str = "",
+        output_file: str = "",
+        response_format: str = "",
+        language_code: str = "id",
+        extra_body_json: str = "",
+    ) -> str:
+        """Buat audio dari teks melalui OpenRouter; file disimpan di komputer tempat MCP berjalan."""
+        try:
+            return await openrouter_text_to_speech(
+                text=text, model=model, voice=voice, output_file=output_file,
+                response_format=response_format, language_code=language_code,
+                extra_body_json=extra_body_json,
+            )
+        except Exception as exc:
+            return f"ERROR OpenRouter text-to-speech: {exc}"
+
     server.run(transport="stdio")
 
 
@@ -1410,6 +1878,15 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-images", type=int, default=MAX_FOLDER_IMAGES_DEFAULT, help="batas foto per proses folder; default 50")
     parser.add_argument("--image-detail", choices=["auto", "low", "high"], default="auto", help="tingkat detail gambar pada model yang mendukung")
     parser.add_argument("--analysis-output", default="", help="simpan hasil analisis foto ke .json atau .csv")
+    parser.add_argument("--tts-models", action="store_true", help="tampilkan model TTS yang mendukung Bahasa Indonesia beserta harga")
+    parser.add_argument("--tts-voices", default="", metavar="MODEL", help="ambil daftar voice/format live untuk model TTS")
+    parser.add_argument("--tts-text", default=None, help="teks yang akan diubah menjadi audio; mengaktifkan mode TTS")
+    parser.add_argument("--tts-model", default=TTS_DEFAULT_MODEL, help="alias atau model ID TTS; default Qwen Audio 3.1 TTS Flash")
+    parser.add_argument("--tts-voice", default="", help="ID voice; default mengikuti katalog model")
+    parser.add_argument("--tts-output", default="", help="file audio tujuan; ekstensi disesuaikan dengan format")
+    parser.add_argument("--tts-format", choices=["mp3", "wav", "pcm"], default="", help="format audio; default mengikuti model")
+    parser.add_argument("--tts-language", default="id", help="kode bahasa untuk model/provider yang mendukung; default id")
+    parser.add_argument("--tts-extra-json", default="", help="object JSON parameter tambahan TTS, misalnya speed/instructions")
     return parser
 
 
@@ -1437,6 +1914,19 @@ def main() -> int:
             return 0
         if args.providers:
             print(asyncio.run(openrouter_list_providers(args.providers, args.sort or "price")))
+            return 0
+        if args.tts_models:
+            print(list_indonesian_tts_models(args.query, args.max_results))
+            return 0
+        if args.tts_voices:
+            print(asyncio.run(openrouter_list_tts_voices(args.tts_voices)))
+            return 0
+        if args.tts_text is not None:
+            print(asyncio.run(openrouter_text_to_speech(
+                text=args.tts_text, model=args.tts_model, voice=args.tts_voice,
+                output_file=args.tts_output, response_format=args.tts_format,
+                language_code=args.tts_language, extra_body_json=args.tts_extra_json,
+            )))
             return 0
         if args.prompt is not None or args.messages_json or args.image or args.folder:
             return asyncio.run(run_cli_chat(args))
