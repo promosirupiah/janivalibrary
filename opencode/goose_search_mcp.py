@@ -15,9 +15,14 @@ Komentar konfigurasi:
   tanpa key tetap memiliki batas pemakaian/rate limit.
 - Mode auto mendahulukan provider gratis/free-tier, tetapi beberapa free-tier
   memerlukan akun dan kuota dapat habis. Cek catatan harga sebelum volume besar.
-- Default OpenRouter memakai model `openrouter/free` (token $0) + Parallel Turbo
-  (sekitar $0.001 per request search). Atur OPENROUTER_SEARCH_MODEL/ENGINE/MODE
+- Default OpenRouter memakai model `openrouter/free` (token $0) + Parallel Basic
+  ($0.005 per request search). Basic dipilih untuk dukungan bahasa yang luas termasuk
+  Indonesia; Parallel Turbo lebih murah ($0.001) tetapi dokumentasinya membatasi
+  ketersediaan bahasa ke Inggris dan Jepang. Atur OPENROUTER_SEARCH_MODEL/ENGINE/MODE
   di .env untuk mengganti default; konfigurasi .env lama tetap memiliki prioritas.
+- Semua opsi Web Search resmi tersedia: auto/native/Exa/Firecrawl/Parallel/Perplexity,
+  Exa dan Parallel modes, batas karakter, filter domain, lokasi perkiraan, dan X Search
+  opsional untuk native SpaceXSI. X Search memiliki biaya per item tersendiri.
 
 Persyaratan Python dan versi paket:
 - Python 3.10 atau lebih baru (disarankan Python 3.11/3.12).
@@ -48,8 +53,12 @@ Contoh pemakaian CLI:
     python goose_search_mcp_updated.py --query "AI terbaru" --provider free_only
     python goose_search_mcp_updated.py --query "AI terbaru" --provider free_tier
     python goose_search_mcp_updated.py --query "AI terbaru" --provider brave
+    python goose_search_mcp_updated.py --openrouter-capabilities
+    python goose_search_mcp_updated.py --check-openrouter-model x-ai/grok-4
 
 Salin file goose_search_mcp.env.example menjadi .env, lalu isi API key yang dimiliki.
+OPENROUTER_MANAGEMENT_KEY (opsional) dipakai hanya untuk membaca katalog engine/tarif
+server tools OpenRouter; endpoint tersebut memerlukan Management API Key.
 MCP dijalankan menggunakan transport STDIO jika script dijalankan tanpa --query.
 """
 
@@ -60,6 +69,7 @@ import os
 import re
 import sys
 from typing import Any, Iterable
+from datetime import date
 from urllib.parse import quote, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
@@ -86,6 +96,24 @@ def env(name: str, default: str = "") -> str:
 
 def clamp_results(value: int) -> int:
     return max(1, min(MAX_RESULTS_LIMIT, int(value)))
+
+
+def clamp_provider_results(provider: str, value: int) -> int:
+    """Apply provider-specific limits (OpenRouter supports 25, Perplexity 20)."""
+    limit = 25 if provider == "openrouter" else MAX_RESULTS_LIMIT
+    if provider == "openrouter" and env("OPENROUTER_SEARCH_ENGINE", "parallel").lower() == "perplexity":
+        limit = 20
+    try:
+        return max(1, min(limit, int(value)))
+    except (TypeError, ValueError):
+        return min(8, limit)
+
+
+def env_bool(name: str, default: bool = False) -> bool:
+    raw = env(name)
+    if not raw:
+        return default
+    return raw.lower() in {"1", "true", "yes", "on", "enabled"}
 
 
 def safe_text(value: Any) -> str:
@@ -848,11 +876,11 @@ def openrouter_price_description(engine: str, mode: str = "") -> str:
         return f"Firecrawl: {usd(0.005)}/search + $0.0125 per hasil yang dikembalikan."
 
     if engine == "native":
-        return "Native: mengikuti tarif web-search provider model (mis. OpenAI/Anthropic/Google/xAI); tidak ada tarif tetap OpenRouter yang bisa dihitung di sini."
+        return "Native: mengikuti tarif provider/model (OpenAI/Anthropic/Google/Perplexity/SpaceXSI); tidak ada tarif tetap yang bisa dihitung di sini."
 
     if engine == "auto":
         return (
-            "Auto: memakai native search jika tersedia pada provider/model, jika tidak memakai Exa. "
+            "Auto: memakai native search jika tersedia pada provider/model (Gemini memakai Exa pada auto), selain itu memakai Exa. "
             "Biaya native mengikuti provider; fallback Exa mulai $0.007/request. "
             "Engine aktual tidak selalu dapat diketahui dari respons."
         )
@@ -941,13 +969,15 @@ def pricing_overview() -> str:
         "--- BERBAYAR / KUOTA PROVIDER ---",
         "- Novita Exa (script meminta text + highlights): cek billing Novita; biaya bisa mencakup request dan konten per hasil.",
         "- Novita Tavily basicSearch: cek tarif dan saldo pada dashboard Novita.",
-        "- OpenRouter Exa: $0.007/request (instant/fast/auto), $0.012 (deep-lite/deep), $0.015 (deep-reasoning); hasil >10 dapat menambah biaya.",
+        "- OpenRouter Exa: $0.007/request (instant/fast/auto), $0.012 (deep-lite/deep), $0.015 (deep-reasoning); termasuk 10 hasil, lalu $0.001/hasil tambahan.",
         "- OpenRouter Parallel: $0.001/request (turbo/fast) atau $0.005/request (basic/advanced); biaya hasil tambahan dapat berlaku.",
         "- OpenRouter Perplexity: $0.005/request.",
-        "- OpenRouter Firecrawl: cek tarif tool OpenRouter; berbeda dari Firecrawl Direct API.",
+        "- OpenRouter Firecrawl: $0.005/search + $0.0125 per hasil; menggunakan API key yang dikelola OpenRouter.",
         "- OpenRouter Free Models Router (`openrouter/free`): token model $0; model dipilih otomatis, ketersediaan dan rate-limit dapat berubah.",
-        "- OpenRouter default hemat: Parallel Turbo $0.001/request + openrouter/free $0 token model. Hasil lebih dari 10 dapat menambah biaya search.",
-        "- OpenRouter Native/Auto: tarif dapat mengikuti provider/model yang dipilih; token model juga ditagih terpisah.",
+        "- OpenRouter default script: Parallel Basic $0.005/request + openrouter/free $0 token model; dukungan bahasa luas termasuk Indonesia.",
+        "- Parallel Turbo lebih murah ($0.001/request; maksimal 10 hasil sebelum biaya tambahan), tetapi ketersediaan bahasa yang didokumentasikan hanya Inggris dan Jepang.",
+        "- OpenRouter Native/Auto: tarif mengikuti provider/model yang dipilih; token model juga ditagih terpisah.",
+        "- OpenRouter X Search (SpaceXSI, opsional): sejak 21 Sep 2026, $5/1.000 post dan $10/1.000 profil yang diambil; terpisah dari web search.",
         "PENTING: kuota gratis tidak sama dengan akses tanpa batas. Pantau usage, set spending limit, dan periksa saldo vendor.",
         "Sumber utama: https://exa.ai/pricing | https://www.firecrawl.dev/pricing | https://brave.com/search/api/",
         "https://serpapi.com/pricing | https://help.openalex.org/access/pricing/ | https://www.crossref.org/documentation/retrieve-metadata/rest-api/",
@@ -1041,35 +1071,14 @@ def search_openrouter_annotations(data: dict[str, Any]) -> tuple[str, list[dict[
 async def search_openrouter(query: str, max_results: int) -> str:
     """Search using OpenRouter's agentic web-search server tool.
 
-    Default hemat biaya (bisa diganti melalui .env):
-      OPENROUTER_SEARCH_MODEL=openrouter/free
-          Router memilih model gratis yang mendukung fitur request, termasuk tool calling.
-          Model aktual dapat berubah; gratis tidak berarti tanpa rate-limit.
-      OPENROUTER_SEARCH_ENGINE=parallel
-      OPENROUTER_SEARCH_MODE=turbo
-          Parallel Turbo sekitar $0.001/request (biaya search terpisah dari biaya model).
-
-    Override .env:
-      OPENROUTER_SEARCH_MODEL=provider/model-id
-      OPENROUTER_SEARCH_ENGINE=auto|native|exa|firecrawl|parallel|perplexity
-      OPENROUTER_SEARCH_MODE=fast|auto|deep-lite|basic|advanced|turbo
-      OPENROUTER_SEARCH_CONTEXT_SIZE=low|medium|high
-      OPENROUTER_MAX_USES=3
-      OPENROUTER_MAX_TOTAL_RESULTS=20
-      OPENROUTER_MAX_TOOL_CALLS=8
-      OPENROUTER_ALLOWED_DOMAINS=example.com,*.example.org
-      OPENROUTER_EXCLUDED_DOMAINS=reddit.com
-      OPENROUTER_LOCATION_CITY=Semarang (optional approximate location)
+    Implements the documented web_search parameters: all six engines, engine
+    modes, result/context limits, domain filters, approximate location, and the
+    opt-in X Search parameters for SpaceXSI native search.
     """
     api_key = env("OPENROUTER_API_KEY")
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY belum diatur")
 
-    # DEFAULT TERMURAH:
-    # - openrouter/free: token model $0; OpenRouter memilih model gratis secara dinamis.
-    # - parallel + turbo: biaya web search sekitar $0.001/request.
-    # Nilai pada file .env tetap mengalahkan default ini. Hapus/ubah nilai lama
-    # OPENROUTER_SEARCH_MODEL=openai/gpt-5.2 jika masih tertulis di .env.
     model = env("OPENROUTER_SEARCH_MODEL", "openrouter/free")
     engine = env("OPENROUTER_SEARCH_ENGINE", "parallel").lower()
     valid_engines = {"auto", "native", "exa", "firecrawl", "parallel", "perplexity"}
@@ -1078,30 +1087,65 @@ async def search_openrouter(query: str, max_results: int) -> str:
             "OPENROUTER_SEARCH_ENGINE tidak valid. Pilih: " + ", ".join(sorted(valid_engines))
         )
 
-    requested_results = clamp_results(max_results)
+    requested_results = clamp_provider_results("openrouter", max_results)
     parameters: dict[str, Any] = {
         "engine": engine,
         "max_results": requested_results,
         "max_total_results": env_int("OPENROUTER_MAX_TOTAL_RESULTS", 20, 1, 100),
         "max_uses": env_int("OPENROUTER_MAX_USES", 3, 1, 30),
-        "search_context_size": env("OPENROUTER_SEARCH_CONTEXT_SIZE", "medium").lower(),
     }
 
-    # Parallel memakai Turbo secara default agar biaya search paling rendah.
-    # Jika engine diganti di .env, mode tidak dipaksakan kecuali dikonfigurasi.
-    default_mode = "turbo" if engine == "parallel" else ""
-    mode = env("OPENROUTER_SEARCH_MODE", default_mode)
-    if mode:
-        parameters["mode"] = mode.lower()
+    context_size = env("OPENROUTER_SEARCH_CONTEXT_SIZE", "medium").lower()
+    if context_size not in {"low", "medium", "high"}:
+        raise RuntimeError("OPENROUTER_SEARCH_CONTEXT_SIZE harus low, medium, atau high")
+    parameters["search_context_size"] = context_size
+
+    # Exact character cap (1-100,000) takes precedence over search_context_size.
+    raw_max_characters = env("OPENROUTER_MAX_CHARACTERS")
+    if raw_max_characters:
+        try:
+            max_characters = int(raw_max_characters)
+        except ValueError as exc:
+            raise RuntimeError("OPENROUTER_MAX_CHARACTERS harus berupa integer 1-100000") from exc
+        if not 1 <= max_characters <= 100_000:
+            raise RuntimeError("OPENROUTER_MAX_CHARACTERS harus berada di rentang 1-100000")
+        parameters["max_characters"] = max_characters
+
+    # `mode` is engine-specific. The API ignores it for all other engines.
+    mode = env("OPENROUTER_SEARCH_MODE").lower()
+    valid_modes = {
+        "exa": {"instant", "fast", "auto", "deep-lite", "deep", "deep-reasoning"},
+        "parallel": {"turbo", "fast", "basic", "advanced"},
+    }
+    if engine in valid_modes:
+        # Parallel Basic has broad language support; Turbo is documented for English/Japanese.
+        default_mode = "basic" if engine == "parallel" else ""
+        mode = mode or default_mode
+        if mode and mode not in valid_modes[engine]:
+            raise RuntimeError(
+                f"OPENROUTER_SEARCH_MODE tidak valid untuk {engine}. Pilih: "
+                + ", ".join(sorted(valid_modes[engine]))
+            )
+        if mode:
+            parameters["mode"] = mode
+    elif mode:
+        # Avoid silently implying that a mode affects native/other engines.
+        mode = ""
 
     allowed_domains = env_csv("OPENROUTER_ALLOWED_DOMAINS")
     excluded_domains = env_csv("OPENROUTER_EXCLUDED_DOMAINS")
+    mutually_exclusive_domains = {"firecrawl", "parallel", "perplexity"}
+    if engine in mutually_exclusive_domains and allowed_domains and excluded_domains:
+        raise RuntimeError(
+            f"Engine {engine} tidak menerima allowed_domains dan excluded_domains bersamaan. "
+            "Isi salah satu saja. Exa mengizinkan keduanya."
+        )
     if allowed_domains:
         parameters["allowed_domains"] = allowed_domains
     if excluded_domains:
         parameters["excluded_domains"] = excluded_domains
 
-    # Approximate location is used only when explicitly configured; it is not exact GPS.
+    # Approximate location is supported only by native provider search.
     user_location: dict[str, str] = {"type": "approximate"}
     for field, variable in (
         ("city", "OPENROUTER_LOCATION_CITY"),
@@ -1114,6 +1158,43 @@ async def search_openrouter(query: str, max_results: int) -> str:
             user_location[field] = value
     if len(user_location) > 1:
         parameters["user_location"] = user_location
+
+    # Optional X/Twitter search. Only SpaceXSI native search uses this object.
+    x_allowed = [x.lstrip("@").strip() for x in env_csv("OPENROUTER_X_ALLOWED_HANDLES")]
+    x_excluded = [x.lstrip("@").strip() for x in env_csv("OPENROUTER_X_EXCLUDED_HANDLES")]
+    x_enabled = env_bool("OPENROUTER_X_SEARCH", False) or bool(
+        x_allowed or x_excluded or env("OPENROUTER_X_FROM_DATE") or env("OPENROUTER_X_TO_DATE")
+        or env_bool("OPENROUTER_X_IMAGE_UNDERSTANDING", False)
+        or env_bool("OPENROUTER_X_VIDEO_UNDERSTANDING", False)
+    )
+    if x_enabled:
+        if x_allowed and x_excluded:
+            raise RuntimeError(
+                "OPENROUTER_X_ALLOWED_HANDLES dan OPENROUTER_X_EXCLUDED_HANDLES saling eksklusif."
+            )
+        if len(x_allowed) > 20 or len(x_excluded) > 20:
+            raise RuntimeError("Filter handle X maksimal 20 akun.")
+        x_search: dict[str, Any] = {}
+        if x_allowed:
+            x_search["allowed_x_handles"] = x_allowed
+        if x_excluded:
+            x_search["excluded_x_handles"] = x_excluded
+        from_date = env("OPENROUTER_X_FROM_DATE")
+        to_date = env("OPENROUTER_X_TO_DATE")
+        for field, value in (("from_date", from_date), ("to_date", to_date)):
+            if value:
+                try:
+                    date.fromisoformat(value)
+                except ValueError as exc:
+                    raise RuntimeError(f"Tanggal {field} harus berformat ISO YYYY-MM-DD") from exc
+                x_search[field] = value
+        if from_date and to_date and from_date > to_date:
+            raise RuntimeError("OPENROUTER_X_FROM_DATE tidak boleh setelah OPENROUTER_X_TO_DATE")
+        if env_bool("OPENROUTER_X_IMAGE_UNDERSTANDING", False):
+            x_search["enable_image_understanding"] = True
+        if env_bool("OPENROUTER_X_VIDEO_UNDERSTANDING", False):
+            x_search["enable_video_understanding"] = True
+        parameters["x_search"] = x_search
 
     payload: dict[str, Any] = {
         "model": model,
@@ -1154,7 +1235,6 @@ async def search_openrouter(query: str, max_results: int) -> str:
 
     answer, citation_rows = search_openrouter_annotations(data)
     if not answer and not citation_rows:
-        # Preserve useful diagnostics when the API response shape changes.
         raise RuntimeError(
             "OpenRouter tidak mengembalikan output teks atau sitasi. Respons: "
             + json.dumps(data, ensure_ascii=False)[:1800]
@@ -1174,12 +1254,105 @@ async def search_openrouter(query: str, max_results: int) -> str:
         routed_model = safe_text(data.get("model")) or "model gratis yang tersedia"
         rendered += f"\n\nModel gratis yang dipilih OpenRouter: {routed_model}."
 
-    if env("OPENROUTER_SHOW_COST", "true").lower() in {"1", "true", "yes", "on"}:
+    if user_location and len(user_location) > 1 and engine not in {"auto", "native"}:
+        rendered += "\nCatatan lokasi: user_location hanya dipakai pada native provider search; engine ini mengabaikannya."
+    if x_enabled:
+        rendered += (
+            "\nCatatan X Search: opsi ini hanya aktif pada native search SpaceXSI. "
+            "Biaya X terpisah dari web search: $5 per 1.000 post dan $10 per 1.000 profil yang diambil; "
+            "jumlah item tagihan tidak dapat dihitung dari jumlah sitasi web yang ditampilkan."
+        )
+
+    if env_bool("OPENROUTER_SHOW_COST", True):
         cost_note = openrouter_usage_cost_note(
             data, engine, mode, len(citation_rows), requested_results, requested_model=model
         )
         rendered += "\n\n" + cost_note
     return rendered
+
+
+async def openrouter_search_capabilities() -> str:
+    """Fetch the live Web Search server-tool engine catalog and pricing from OpenRouter."""
+    api_key = env("OPENROUTER_MANAGEMENT_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "OPENROUTER_MANAGEMENT_KEY belum diatur. Endpoint katalog server tools "
+            "OpenRouter memerlukan Management API Key; OPENROUTER_API_KEY biasa dipakai untuk search."
+        )
+    data = await get_json(
+        "https://openrouter.ai/api/v1/tools/openrouter:web_search",
+        headers={"Authorization": f"Bearer {api_key}"},
+        provider="OpenRouter Web Search capabilities",
+    )
+    tool_data = data.get("data") if isinstance(data.get("data"), dict) else data
+    engines = tool_data.get("engines") or []
+    lines = [
+        "OpenRouter Web Search server tool",
+        f"Status: {tool_data.get('status', 'tidak dilaporkan')}",
+        f"API formats: {', '.join(tool_data.get('supported_api_formats') or []) or 'tidak dilaporkan'}",
+        f"Native support: {safe_text(tool_data.get('native_support') or 'tidak dilaporkan')}",
+        "Engine yang saat ini diiklankan oleh API:"
+    ]
+    for item in engines:
+        if not isinstance(item, dict):
+            continue
+        engine_id = safe_text(item.get("id"))
+        name = safe_text(item.get("name")) or engine_id
+        regions = ", ".join(item.get("data_regions") or [])
+        lines.append(f"- {engine_id} ({name}); executor={item.get('executed_by', '?')}; regions={regions or '?'}")
+        for price in item.get("pricing") or []:
+            if isinstance(price, dict):
+                lines.append(
+                    f"  pricing: {price.get('price', '?')} / {price.get('unit', '?')}"
+                    + (f"; mode={price.get('mode')}" if price.get("mode") else "")
+                )
+    lines.append("\nCatatan: daftar ini dibaca langsung dari API; mesin dan tarif dapat berubah.")
+    return "\n".join(lines)
+
+
+async def check_openrouter_model_native_search(model: str) -> str:
+    """Inspect a model's endpoints for the native openrouter:web_search capability."""
+    model = model.strip()
+    if "/" not in model:
+        raise RuntimeError("Format model harus author/slug, contoh: anthropic/claude-sonnet-4")
+    author, slug = model.split("/", 1)
+    if not author or not slug:
+        raise RuntimeError("Format model harus author/slug")
+    api_key = env("OPENROUTER_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENROUTER_API_KEY belum diatur")
+    url = (
+        "https://openrouter.ai/api/v1/models/"
+        + quote(author, safe="") + "/" + quote(slug, safe="") + "/endpoints"
+    )
+    data = await get_json(url, headers={"Authorization": f"Bearer {api_key}"}, provider="OpenRouter model endpoints")
+    body = data.get("data") if isinstance(data.get("data"), dict) else data
+    endpoints = body.get("endpoints") or []
+    matches = []
+    for endpoint in endpoints:
+        if not isinstance(endpoint, dict):
+            continue
+        native_tools = endpoint.get("native_tools") or {}
+        native_search = native_tools.get("openrouter:web_search")
+        if native_search:
+            matches.append((endpoint, native_search))
+    if not endpoints:
+        return f"Tidak ada daftar endpoint yang dikembalikan untuk {model}. Respons: {json.dumps(data, ensure_ascii=False)[:1200]}"
+    lines = [f"Model: {model}", f"Total endpoint: {len(endpoints)}"]
+    if matches:
+        lines.append(f"Native web search tersedia pada {len(matches)} endpoint:")
+        for endpoint, native_search in matches:
+            lines.append(
+                f"- {endpoint.get('name') or endpoint.get('provider_name') or 'endpoint'} "
+                f"(provider={endpoint.get('provider_name', '?')}; tool={safe_text(native_search)})"
+            )
+    else:
+        lines.append("Tidak ditemukan endpoint dengan native_tools['openrouter:web_search'].")
+    lines.append(
+        "\nPenting: native search hanya salah satu jalur. Model tool-calling tetap dapat memakai "
+        "engine OpenRouter (Exa/Firecrawl/Parallel/Perplexity) walaupun endpoint-nya tidak native."
+    )
+    return "\n".join(lines)
 
 
 # Registry semua provider. Provider akademik/news tersedia eksplisit; auto fokus web umum.
@@ -1276,7 +1449,7 @@ async def web_search(query: str, provider: str = "auto", max_results: int = 8) -
         errors = []
         for name in order:
             try:
-                result = await PROVIDERS[name](query, clamp_results(max_results))
+                result = await PROVIDERS[name](query, clamp_provider_results(name, max_results))
                 if "Tidak ada hasil URL terstruktur" not in result:
                     return result + f"\n\nMode {selected}: berhasil menggunakan {name}."
                 errors.append(f"{name}: hasil kosong")
@@ -1290,7 +1463,7 @@ async def web_search(query: str, provider: str = "auto", max_results: int = 8) -
     if selected not in PROVIDERS:
         return "Provider tidak dikenal. Pilih: auto, free_only, free_tier, " + ", ".join(PROVIDERS.keys())
     try:
-        return await PROVIDERS[selected](query, clamp_results(max_results))
+        return await PROVIDERS[selected](query, clamp_provider_results(selected, max_results))
     except Exception as exc:
         return f"ERROR dari {selected}: {exc}"
 
@@ -1320,7 +1493,7 @@ async def web_search_multi(
 
     async def run_one(name: str) -> tuple[str, str]:
         try:
-            return name, await PROVIDERS[name](query, clamp_results(max_results))
+            return name, await PROVIDERS[name](query, clamp_provider_results(name, max_results))
         except Exception as exc:
             return name, f"ERROR: {exc}"
 
@@ -1332,6 +1505,24 @@ async def web_search_multi(
 async def list_search_providers() -> str:
     """List search providers, environment configuration, free quotas, and pricing notes."""
     return provider_status()
+
+
+@mcp.tool()
+async def list_openrouter_web_search_engines() -> str:
+    """Fetch the currently available OpenRouter web-search engines and their live pricing."""
+    try:
+        return await openrouter_search_capabilities()
+    except Exception as exc:
+        return f"ERROR OpenRouter capabilities: {exc}"
+
+
+@mcp.tool()
+async def check_openrouter_model_search(model: str) -> str:
+    """Check whether a specific OpenRouter model has native web-search endpoints."""
+    try:
+        return await check_openrouter_model_native_search(model)
+    except Exception as exc:
+        return f"ERROR checking OpenRouter model: {exc}"
 
 
 async def run_cli(query: str, provider: str, max_results: int) -> int:
@@ -1350,10 +1541,26 @@ def main() -> None:
     parser.add_argument("--provider", default="auto", help="auto, free_only, free_tier, provider name, or multi")
     parser.add_argument("--max-results", type=int, default=8)
     parser.add_argument("--pricing", action="store_true", help="Show search provider pricing notes and exit")
+    parser.add_argument("--openrouter-capabilities", action="store_true", help="Fetch live OpenRouter web-search engines and pricing")
+    parser.add_argument("--check-openrouter-model", help="Check native web-search endpoints for author/model-id")
     args = parser.parse_args()
 
     if args.pricing:
         print(pricing_overview())
+        return
+
+    if args.openrouter_capabilities:
+        try:
+            print(asyncio.run(openrouter_search_capabilities()))
+        except Exception as exc:
+            parser.exit(1, f"ERROR: {exc}\n")
+        return
+
+    if args.check_openrouter_model:
+        try:
+            print(asyncio.run(check_openrouter_model_native_search(args.check_openrouter_model)))
+        except Exception as exc:
+            parser.exit(1, f"ERROR: {exc}\n")
         return
 
     if args.query:
