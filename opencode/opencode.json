@@ -3666,6 +3666,155 @@
               "enabled": true
             }
           }
+        },
+        "nemotron-3-5-lightning-darkbloom": {
+          "name": "NVIDIA Nemotron 3.5 Lightning | Darkbloom | OUTPUT $0.096/1M",
+          "modelID": "nvidia/nemotron-3.5-lightning",
+          "limit": {
+            "context": 262144,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "cost": {
+            "input": 0.02,
+            "output": 0.096
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "darkbloom"
+              ],
+              "allow_fallbacks": false
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "deepseek-v4-1-flash-1214-relace": {
+          "name": "DeepSeek V4.1 Flash 1214 | Relace Prime | OUTPUT $0.10/1M",
+          "modelID": "deepseek/deepseek-v4.1-flash-1214",
+          "limit": {
+            "context": 1048576,
+            "output": 1048576
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "cost": {
+            "input": 0.02,
+            "output": 0.1
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "relace"
+              ],
+              "allow_fallbacks": false
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "qwen4-35b-a3b-darkbloom": {
+          "name": "Qwen4 35B A3B | Darkbloom | OUTPUT $0.144/1M",
+          "modelID": "qwen/qwen4-35b-a3b",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "cost": {
+            "input": 0.024,
+            "output": 0.144
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "darkbloom"
+              ],
+              "allow_fallbacks": false
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "tencent-hy4-1-flash-tencentcloud": {
+          "name": "Tencent Hy4.1 Flash | Tencent Cloud | 50% OFF | OUTPUT $0.1405/1M",
+          "modelID": "tencent/hy4.1-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "cost": {
+            "input": 0.035,
+            "output": 0.1405
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "tencent"
+              ],
+              "allow_fallbacks": false
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
         }
       }
     },
