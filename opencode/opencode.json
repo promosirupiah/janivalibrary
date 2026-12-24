@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "openrouter/glm-5-3-flash",
+  "model": "openrouter/deepseek-v4-1-flash-1214-relace",
   "providers": {
     "kie-gpt-responses": {
       "name": "KIE AI - GPT Responses",
@@ -2545,7 +2545,7 @@
       },
       "models": {
         "gpt-oss-20b-darkbloom-fp4": {
-          "name": "OpenAI GPT-OSS 20B | Darkbloom FP4 | OUTPUT $0.0765/1M",
+          "name": "OpenAI GPT-OSS 20B | Darkbloom FP4 | OUTPUT $0.085/1M",
           "modelID": "openai/gpt-oss-20b",
           "limit": {
             "context": 131072,
@@ -2561,8 +2561,8 @@
             ]
           },
           "cost": {
-            "input": 0.0153,
-            "output": 0.0765
+            "input": 0.017,
+            "output": 0.085
           },
           "body": {
             "provider": {
@@ -2643,7 +2643,7 @@
           }
         },
         "tencent-hy4-flash": {
-          "name": "Tencent Hy4 Flash | Tencent Cloud FP8 | OUTPUT $0.1405/1M",
+          "name": "Tencent Hy4 Flash | Fireworks Spot | CODING AGENT | INPUT $0.035 / OUTPUT $0.1405 per 1M",
           "modelID": "tencent/hy4-flash",
           "limit": {
             "context": 1048576,
@@ -2669,9 +2669,10 @@
             },
             "provider": {
               "only": [
-                "tencent/fp8"
+                "fireworks/spot"
               ],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "sort": "price"
             }
           }
         },
@@ -2737,11 +2738,11 @@
           }
         },
         "glm-5-3-flash": {
-          "name": "GLM 5.3 Flash | Relace FP4 | OUTPUT $0.0815/1M",
+          "name": "GLM 5.3 Flash | Relace | CODING | INPUT $0.0356 / OUTPUT $0.0815 per 1M",
           "modelID": "z-ai/glm-5.3-flash",
           "limit": {
             "context": 1048576,
-            "output": 131072
+            "output": 943718
           },
           "capabilities": {
             "tools": true,
@@ -2761,9 +2762,10 @@
           "body": {
             "provider": {
               "only": [
-                "relace/fp4"
+                "relace"
               ],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "sort": "price"
             },
             "reasoning": {
               "enabled": true
@@ -2805,7 +2807,7 @@
           }
         },
         "mimo-v2-6-flash": {
-          "name": "MiMo V2.6 Flash | Darkbloom FP4 | OUTPUT $0.28/1M",
+          "name": "MiMo V2.6 Flash | Inworld US | OUTPUT $0.252/1M",
           "modelID": "xiaomi/mimo-v2.6-flash",
           "limit": {
             "context": 65536,
@@ -2824,8 +2826,8 @@
             ]
           },
           "cost": {
-            "input": 0.1,
-            "output": 0.28
+            "input": 0.126,
+            "output": 0.252
           },
           "body": {
             "reasoning": {
@@ -2833,14 +2835,14 @@
             },
             "provider": {
               "only": [
-                "darkbloom/fp4"
+                "inworld/us"
               ],
               "allow_fallbacks": false
             }
           }
         },
         "qwen3-5-9b-deepinfra-flex": {
-          "name": "Qwen 3.5 9B | DeepInfra Flex | OUTPUT $0.12/1M",
+          "name": "Qwen 3.5 9B | Prime Intellect Flex | OUTPUT $0.0625/1M",
           "modelID": "qwen/qwen3.5-9b",
           "limit": {
             "context": 262144,
@@ -2858,13 +2860,13 @@
             ]
           },
           "cost": {
-            "input": 0.08,
-            "output": 0.12
+            "input": 0.0425,
+            "output": 0.0625
           },
           "body": {
             "provider": {
               "only": [
-                "deepinfra/flex"
+                "primeintellect/flex"
               ],
               "allow_fallbacks": false
             },
@@ -2874,7 +2876,7 @@
           }
         },
         "deepseek-v4-flash-0731-relace-fp4": {
-          "name": "DeepSeek V4 Flash 0731 | Relace FP4 | OUTPUT $0.14/1M",
+          "name": "DeepSeek V4 Flash 0731 | CoreWeave | OUTPUT $0.18/1M",
           "modelID": "deepseek/deepseek-v4-flash-0731",
           "limit": {
             "context": 1048576,
@@ -2890,13 +2892,13 @@
             ]
           },
           "cost": {
-            "input": 0.07,
-            "output": 0.14
+            "input": 0.06,
+            "output": 0.18
           },
           "body": {
             "provider": {
               "only": [
-                "relace/fp4"
+                "coreweave"
               ],
               "allow_fallbacks": false
             },
@@ -2971,42 +2973,8 @@
             }
           }
         },
-        "glm-5-3-flash-pareto-nvfp4": {
-          "name": "GLM 5.3 Flash | Pareto Inference NVFP4 | OUTPUT $0.125/1M",
-          "modelID": "z-ai/glm-5.3-flash",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "video"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.0375,
-            "output": 0.125
-          },
-          "body": {
-            "provider": {
-              "only": [
-                "pareto-inference"
-              ],
-              "allow_fallbacks": false
-            },
-            "reasoning": {
-              "enabled": true
-            }
-          }
-        },
         "qwen-3-5-9b-primeintellect-bf16": {
-          "name": "Qwen3.5 9B | Prime Intellect BF16 | OUTPUT $0.108/1M",
+          "name": "Qwen 3.5 9B | Prime Intellect Flex | OUTPUT $0.0625/1M",
           "modelID": "qwen/qwen3.5-9b",
           "limit": {
             "context": 262144,
@@ -3024,13 +2992,13 @@
             ]
           },
           "cost": {
-            "input": 0.074,
-            "output": 0.108
+            "input": 0.0425,
+            "output": 0.0625
           },
           "body": {
             "provider": {
               "only": [
-                "primeintellect/bf16"
+                "primeintellect/flex"
               ],
               "allow_fallbacks": false
             },
@@ -3040,7 +3008,7 @@
           }
         },
         "qwen-3-5-9b-darkbloom-fp4": {
-          "name": "Qwen3.5 9B | Darkbloom FP4 | OUTPUT $0.11172/1M",
+          "name": "Qwen 3.5 9B | Prime Intellect Flex | OUTPUT $0.0625/1M",
           "modelID": "qwen/qwen3.5-9b",
           "limit": {
             "context": 262144,
@@ -3058,13 +3026,13 @@
             ]
           },
           "cost": {
-            "input": 0.07644,
-            "output": 0.11172
+            "input": 0.0425,
+            "output": 0.0625
           },
           "body": {
             "provider": {
               "only": [
-                "darkbloom/fp4"
+                "primeintellect/flex"
               ],
               "allow_fallbacks": false
             },
@@ -3108,7 +3076,7 @@
           }
         },
         "mimo-v2-6-flash-cohere-fp8": {
-          "name": "MiMo V2.6 Flash | Cohere FP8 | OUTPUT $0.28/1M",
+          "name": "MiMo V2.6 Flash | Inworld US | OUTPUT $0.252/1M",
           "modelID": "xiaomi/mimo-v2.6-flash",
           "limit": {
             "context": 1048576,
@@ -3127,13 +3095,13 @@
             ]
           },
           "cost": {
-            "input": 0.14,
-            "output": 0.28
+            "input": 0.126,
+            "output": 0.252
           },
           "body": {
             "provider": {
               "only": [
-                "cohere/fp8"
+                "inworld/us"
               ],
               "allow_fallbacks": false
             },
@@ -3143,7 +3111,7 @@
           }
         },
         "tencent-hy4-flash-tencent-fp8": {
-          "name": "Tencent Hy4 Flash | Tencent Cloud FP8 | OUTPUT $0.1405/1M",
+          "name": "Tencent Hy4 Flash | Fireworks Spot | OUTPUT $0.1405/1M",
           "modelID": "tencent/hy4-flash",
           "limit": {
             "context": 1048576,
@@ -3166,7 +3134,7 @@
           "body": {
             "provider": {
               "only": [
-                "tencent/fp8"
+                "fireworks/spot"
               ],
               "allow_fallbacks": false
             },
@@ -3176,7 +3144,7 @@
           }
         },
         "tencent-hy4-flash-pearl-research-fp8": {
-          "name": "Tencent Hy4 Flash | Pearl Research FP8 | OUTPUT $0.20/1M",
+          "name": "Tencent Hy4 Flash | Fireworks Spot | OUTPUT $0.1405/1M",
           "modelID": "tencent/hy4-flash",
           "limit": {
             "context": 1048576,
@@ -3193,13 +3161,13 @@
             ]
           },
           "cost": {
-            "input": 0.05,
-            "output": 0.2
+            "input": 0.035,
+            "output": 0.1405
           },
           "body": {
             "provider": {
               "only": [
-                "pearl-research/fp8"
+                "fireworks/spot"
               ],
               "allow_fallbacks": false
             },
@@ -3668,10 +3636,10 @@
           }
         },
         "nemotron-3-5-lightning-darkbloom": {
-          "name": "NVIDIA Nemotron 3.5 Lightning | Darkbloom | OUTPUT $0.096/1M",
+          "name": "NVIDIA Nemotron 3.5 Lightning | Darkbloom | BUDGET CODING AGENT | INPUT $0.02 / OUTPUT $0.096 per 1M",
           "modelID": "nvidia/nemotron-3.5-lightning",
           "limit": {
-            "context": 262144,
+            "context": 1048576,
             "output": 65536
           },
           "capabilities": {
@@ -3695,7 +3663,8 @@
               "only": [
                 "darkbloom"
               ],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "sort": "price"
             },
             "reasoning": {
               "enabled": true
@@ -3703,7 +3672,7 @@
           }
         },
         "deepseek-v4-1-flash-1214-relace": {
-          "name": "DeepSeek V4.1 Flash 1214 | Relace Prime | OUTPUT $0.10/1M",
+          "name": "DeepSeek V4.1 Flash 1214 | Relace Prime | CODING PRIMARY | INPUT $0.02 / OUTPUT $0.10 per 1M",
           "modelID": "deepseek/deepseek-v4.1-flash-1214",
           "limit": {
             "context": 1048576,
@@ -3731,7 +3700,8 @@
               "only": [
                 "relace"
               ],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "sort": "price"
             },
             "reasoning": {
               "enabled": true
@@ -3739,7 +3709,7 @@
           }
         },
         "qwen4-35b-a3b-darkbloom": {
-          "name": "Qwen4 35B A3B | Darkbloom | OUTPUT $0.144/1M",
+          "name": "Qwen4 35B A3B | Darkbloom | CODING / TOOL AGENT | INPUT $0.024 / OUTPUT $0.144 per 1M",
           "modelID": "qwen/qwen4-35b-a3b",
           "limit": {
             "context": 1048576,
@@ -3773,7 +3743,8 @@
               "only": [
                 "darkbloom"
               ],
-              "allow_fallbacks": false
+              "allow_fallbacks": false,
+              "sort": "price"
             },
             "reasoning": {
               "enabled": true
@@ -3810,6 +3781,288 @@
                 "tencent"
               ],
               "allow_fallbacks": false
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "inkling-2-mini-chutes": {
+          "name": "Inkling 2 Mini | Chutes | CODING AGENT | INPUT $0.0241 / OUTPUT $0.0965 per 1M",
+          "modelID": "thinkingmachines/inkling-2-mini",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 0.0241,
+            "output": 0.0965
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "chutes"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            }
+          }
+        },
+        "qwen-3-6-35b-a3b-primeintellect-flex": {
+          "name": "Qwen 3.6 35B A3B | Prime Intellect Flex | CODING / TOOL AGENT | INPUT $0.06 / OUTPUT $0.45 per 1M",
+          "modelID": "qwen/qwen3.6-35b-a3b",
+          "limit": {
+            "context": 262144,
+            "output": 64000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "cost": {
+            "input": 0.06,
+            "output": 0.45
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "primeintellect/flex"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "glm-4-7-flash-cloudflare": {
+          "name": "GLM 4.7 Flash | Cloudflare | AGENTIC CODING | INPUT $0.0605 / OUTPUT $0.40 per 1M",
+          "modelID": "z-ai/glm-4.7-flash",
+          "limit": {
+            "context": 131072,
+            "output": 128000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 0.0605,
+            "output": 0.4
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "cloudflare"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            }
+          }
+        },
+        "muse-ember-1-1-meta": {
+          "name": "Muse Ember 1.1 | Meta | CODING SUBTASK / EXECUTION | INPUT $0.07 / OUTPUT $0.35 per 1M",
+          "modelID": "meta/muse-ember-1.1",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 0.07,
+            "output": 0.35
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "meta"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            }
+          }
+        },
+        "step-3-7-flash-stepfun": {
+          "name": "Step 3.7 Flash | StepFun | CODING / AGENTIC WORKFLOWS | INPUT $0.20 / OUTPUT $1.15 per 1M",
+          "modelID": "stepfun/step-3.7-flash",
+          "limit": {
+            "context": 262144,
+            "output": 262144
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          },
+          "cost": {
+            "input": 0.2,
+            "output": 1.15
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "stepfun"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "ernie-5-5-flash-preview-baidu": {
+          "name": "ERNIE 5.5 Flash Preview | Baidu Qianfan | CODING / AGENTIC | INPUT $0.28 / OUTPUT $1.13 per 1M",
+          "modelID": "baidu/ernie-5.5-flash-preview",
+          "limit": {
+            "context": 1024000,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": {
+            "input": 0.28,
+            "output": 1.13
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "baidu"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            }
+          }
+        },
+        "deepseek-v4-pro-relace": {
+          "name": "DeepSeek V4 Pro 0423 | Relace | PREMIUM CODING / FULL-CODEBASE AGENT | INPUT $0.87894 / OUTPUT $1.5146 per 1M",
+          "modelID": "deepseek/deepseek-v4-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 393216
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "high",
+                "xhigh"
+              ]
+            }
+          },
+          "cost": {
+            "input": 0.87894,
+            "output": 1.5146
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "relace"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
+            },
+            "reasoning": {
+              "enabled": true
+            }
+          }
+        },
+        "nemotron-3-5-super-vl-darkbloom": {
+          "name": "Nemotron 3.5 Super VL | Darkbloom | MULTIMODAL CODING VALIDATION / AGENT | INPUT $0.06 / OUTPUT $0.35 per 1M",
+          "modelID": "nvidia/nemotron-3.5-super-vl",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "cost": {
+            "input": 0.06,
+            "output": 0.35
+          },
+          "body": {
+            "provider": {
+              "only": [
+                "darkbloom"
+              ],
+              "allow_fallbacks": false,
+              "sort": "price"
             },
             "reasoning": {
               "enabled": true
@@ -3862,7 +4115,7 @@
       "model": "openrouter/glm-5-3-flash"
     },
     "build": {
-      "model": "openrouter/glm-5-3-flash"
+      "model": "openrouter/deepseek-v4-1-flash-1214-relace"
     }
   },
   "plugins": [
