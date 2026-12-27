@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""wavespeed.py - WaveSpeedAI Text-to-Image and Image-to-Image CLI + MCP.
+"""wavespeed.py - WaveSpeedAI image/video generation and editing CLI + MCP.
 
-WaveSpeedAI only. This script does not call KIE.ai or any other image provider.
+WaveSpeedAI only. Supports image models plus schema-driven video editing / character-swap models.
 
 INSTALL:
     python -m pip install requests
@@ -15,9 +15,11 @@ API KEY (Windows PowerShell):
 
 CATALOG / SEARCH / PRICING:
     python wavespeed.py --list-image-models
+    python wavespeed.py --list-video-models
     python wavespeed.py --list-image-models --effective-prices
     python wavespeed.py --search-model nano-banana
     python wavespeed.py --search-model seedream --search-type image-to-image
+    python wavespeed.py --search-model character-swap
     python wavespeed.py --check-model bytedance/seedream-v5.5/edit
     python wavespeed.py --check-price bytedance/seedream-v5.5/edit
     python wavespeed.py --check-price bytedance/seedream-v5.5/edit --input-json quote.json
@@ -35,13 +37,36 @@ IMAGE-TO-IMAGE:
     # Multiple reference images are accepted when the model schema allows them:
     python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt "combine these references" --source a.jpg b.jpg
 
+VIDEO EDITING / CHARACTER & OBJECT SWAP:
+    python wavespeed.py --list-video-editing-models
+    python wavespeed.py --model pruna-ai/p-video/edit --video source.mp4 --prompt "Change the jacket to red" --source style.png
+    python wavespeed.py --model pruna-ai/p-video/replace --video source.mp4 --source character.png --prompt "Replace the main person"
+    python wavespeed.py --model wavespeed-ai/openjutsu/character-swap --video source.mp4 --source person-a.png person-b.png --input-json '{"roles":["the woman on the left","the man on the right"],"resolution":"768p"}'
+    python wavespeed.py --model wavespeed-ai/openjutsu/object-swap --video source.mp4 --input-json '{"target":"jacket","change_to":"a blue denim jacket"}'
+    python wavespeed.py --model wavespeed-ai/ltx-2-19b/control --video source.mp4 --source character.png --prompt "Use the reference character; preserve source motion" --input-json '{"mode":"pose","audio_mode":"preserve"}'
+    python wavespeed.py --model kwaivgi/kling-video-o3-std/video-edit --video source.mp4 --prompt "Replace the background with a modern warehouse"
+    python wavespeed.py --model kwaivgi/kling-v4.0/video-edit --video source.mp4 --prompt "Change the jacket to a black leather jacket" --upload reference_images=style.png
+
+VIDEO CLEANUP / EDITOR TOOLS:
+    python wavespeed.py --model wavespeed-ai/video-eraser --video source.mp4 --prompt "Remove the logo in the upper-right corner"
+    python wavespeed.py --model wavespeed-ai/video-outpainter --video source.mp4 --prompt "Continue the room beyond the frame" --resolution 1080p --aspect 16:9
+    python wavespeed.py --model wavespeed-ai/ai-video-editor/auto-clip --video long1.mp4 long2.mp4 --input-json '{"caption_style":"highlight"}'
+    python wavespeed.py --model wavespeed-ai/ai-video-editor/talking-head --video interview.mp4 --input-json '{"caption_style":"plain","language":"en"}'
+    python wavespeed.py --model wavespeed-ai/ai-video-editor/video-translator --video interview.mp4 --input-json '{"source_language":"id","target_language":"en"}'
+
+EXTRA MEDIA UPLOADS (audio, masks, and named media fields):
+    python wavespeed.py --model alibaba/wan-3.0-prime/video-edit --video source.mp4 --prompt "Edit using these references" --upload reference_images=look.png --upload reference_audios=music.wav
+    python wavespeed.py --model wavespeed-ai/video-eraser --video source.mp4 --upload mask_image=mask.png
+
 PRICE ESTIMATE:
     python wavespeed.py --model bytedance/seedream-v5.5/edit --estimate-price --prompt "retouch portrait" --source input.jpg
     python wavespeed.py --model bytedance/seedream-v5.5 --estimate-price --prompt "product photo" --input-json options.json
 
 RAW JSON:
     python wavespeed.py --model MODEL_ID --input-json request.json
-    # For model-specific/advanced parameters, use the exact request schema from the model page.
+    # --video uploads a local source video; --source uploads image/reference files.
+    # For remote media URLs and model-specific options, use --input-json.
+    # Always follow the selected model's live request schema.
 
 MCP:
     python wavespeed.py --mcp
@@ -51,7 +76,9 @@ Notes:
 - Search, availability checks, and schema inspection use the live model catalog.
 - The pricing API returns the base price and account discount; an input object requests a parameter-specific estimate.
 - Base price is not always the final charge; dynamic inputs can affect the price.
-- For image-to-image, local files are uploaded using WaveSpeedAI's direct-upload API.
+- Local images, videos, audio, masks, and other schema file fields are uploaded using WaveSpeedAI's direct-upload API.
+- Use --upload FIELD=PATH for audio references, masks, and additional media fields; repeat for array fields.
+- Use --list-video-editing-models to compare the 25 curated endpoints with the live account-visible catalog.
 """
 
 from __future__ import annotations
@@ -85,6 +112,40 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 TRANSIENT_HTTP = {408, 425, 429, 500, 502, 503, 504}
 FAILURE_STATUSES = {"failed", "cancelled", "timeout", "deleted"}
 IMAGE_TYPES = {"text-to-image", "image-to-image"}
+
+# Curated WaveSpeed video-editing endpoints. The original list includes all
+# models requested by the user; the catalog also adds Kling O3 Standard and
+# Kling V4.0 Video Edit. These IDs are discovery hints, not hard-coded
+# availability: generation resolves the selected model against the authenticated
+# live /models catalog and uses its live request_schema.
+VIDEO_EDITING_CATALOG: list[dict[str, str]] = [
+    {"group": "prompt-edit", "name": "Pruna P-Video Edit", "model_id": "pruna-ai/p-video/edit", "url": "https://wavespeed.ai/models/pruna-ai/p-video/edit"},
+    {"group": "prompt-edit", "name": "MiniMax H3 Video Edit", "model_id": "wavespeed-ai/minimax-h3/video-edit", "url": "https://wavespeed.ai/models/wavespeed-ai/minimax-h3/video-edit"},
+    {"group": "prompt-edit", "name": "Wan 2.7 Video Edit", "model_id": "alibaba/wan-2.7/video-edit", "url": "https://wavespeed.ai/models/alibaba/wan-2.7/video-edit"},
+    {"group": "prompt-edit", "name": "Wan 3.0 Prime Video Edit", "model_id": "alibaba/wan-3.0-prime/video-edit", "url": "https://wavespeed.ai/models/alibaba/wan-3.0-prime/video-edit"},
+    {"group": "prompt-edit", "name": "Seedance 2.6 Flash Video Edit", "model_id": "bytedance/seedance-2.6-flash/video-edit", "url": "https://wavespeed.ai/models/bytedance/seedance-2.6-flash/video-edit"},
+    {"group": "prompt-edit", "name": "Seedance 2.0 Fast Video Edit", "model_id": "bytedance/seedance-2.0-fast/video-edit", "url": "https://wavespeed.ai/models/bytedance/seedance-2.0-fast/video-edit"},
+    {"group": "prompt-edit", "name": "Gemini Omni 1.2 Flash Video Edit", "model_id": "google/gemini-omni-1.2-flash/video-edit", "url": "https://wavespeed.ai/models/google/gemini-omni-1.2-flash/video-edit"},
+    {"group": "prompt-edit", "name": "Runway Aleph 2", "model_id": "runwayml/aleph-2", "url": "https://wavespeed.ai/models/runwayml/aleph-2"},
+    {"group": "prompt-edit", "name": "Kling O3 Standard Video Edit", "model_id": "kwaivgi/kling-video-o3-std/video-edit", "url": "https://wavespeed.ai/models/kwaivgi/kling-video-o3-std/video-edit"},
+    {"group": "prompt-edit", "name": "Kling Video O3 Pro Video Edit", "model_id": "kwaivgi/kling-video-o3-pro/video-edit", "url": "https://wavespeed.ai/models/kwaivgi/kling-video-o3-pro/video-edit"},
+    {"group": "prompt-edit", "name": "Kling O3 Omni 4K Video Edit", "model_id": "kwaivgi/kling-video-o3-4k/video-edit", "url": "https://wavespeed.ai/models/kwaivgi/kling-video-o3-4k/video-edit"},
+    {"group": "prompt-edit", "name": "Kling V4.0 Video Edit", "model_id": "kwaivgi/kling-v4.0/video-edit", "url": "https://wavespeed.ai/models/kwaivgi/kling-v4.0/video-edit"},
+    {"group": "prompt-edit", "name": "Luma Ray 3.2 Video Edit", "model_id": "luma/ray-3.2/video-edit", "url": "https://wavespeed.ai/models/luma/ray-3.2/video-edit"},
+    {"group": "prompt-edit", "name": "LTX-2 19B Control", "model_id": "wavespeed-ai/ltx-2-19b/control", "url": "https://wavespeed.ai/models/wavespeed-ai/ltx-2-19b/control"},
+    {"group": "swap", "name": "Pruna P-Video Replace", "model_id": "pruna-ai/p-video/replace", "url": "https://wavespeed.ai/models/pruna-ai/p-video/replace"},
+    {"group": "swap", "name": "Pruna P-Video-2-Pro Replace", "model_id": "pruna-ai/p-video-2-pro/replace", "url": "https://wavespeed.ai/models/pruna-ai/p-video-2-pro/replace"},
+    {"group": "swap", "name": "OpenJutsu Character Swap", "model_id": "wavespeed-ai/openjutsu/character-swap", "url": "https://wavespeed.ai/models/wavespeed-ai/openjutsu/character-swap"},
+    {"group": "swap", "name": "OpenJutsu Object Swap", "model_id": "wavespeed-ai/openjutsu/object-swap", "url": "https://wavespeed.ai/models/wavespeed-ai/openjutsu/object-swap"},
+    {"group": "swap", "name": "PixVerse Swap", "model_id": "pixverse/swap", "url": "https://wavespeed.ai/models/pixverse/swap"},
+    {"group": "swap", "name": "Flash Swap", "model_id": "wavespeed-ai/flash-swap", "url": "https://wavespeed.ai/models/wavespeed-ai/flash-swap"},
+    {"group": "post", "name": "Video Eraser", "model_id": "wavespeed-ai/video-eraser", "url": "https://wavespeed.ai/models/wavespeed-ai/video-eraser"},
+    {"group": "post", "name": "Video Outpainter", "model_id": "wavespeed-ai/video-outpainter", "url": "https://wavespeed.ai/models/wavespeed-ai/video-outpainter"},
+    {"group": "post", "name": "AI Video Editor Talking Head", "model_id": "wavespeed-ai/ai-video-editor/talking-head", "url": "https://wavespeed.ai/models/wavespeed-ai/ai-video-editor/talking-head"},
+    {"group": "post", "name": "AI Video Editor Auto Clip", "model_id": "wavespeed-ai/ai-video-editor/auto-clip", "url": "https://wavespeed.ai/models/wavespeed-ai/ai-video-editor/auto-clip"},
+    {"group": "post", "name": "AI Video Translator", "model_id": "wavespeed-ai/ai-video-editor/video-translator", "url": "https://wavespeed.ai/models/wavespeed-ai/ai-video-editor/video-translator"},
+]
+VIDEO_EDITING_MODEL_IDS = {item["model_id"] for item in VIDEO_EDITING_CATALOG}
 
 # Curated price snapshot based on WaveSpeed's live AI-agent page, checked
 # 2026-12-20 (UTC). This is a convenience sample, not the complete catalog.
@@ -195,6 +256,11 @@ def filter_catalog_models(models: list[dict[str, Any]], category: str = "all") -
     selected = (category or "all").strip().lower()
     if selected == "all":
         return list(models)
+    if selected in {"video", "video-editing", "video-edit"}:
+        return [
+            m for m in models
+            if "video" in model_type(m) or str(m.get("model_id") or "") in VIDEO_EDITING_MODEL_IDS
+        ]
     return [m for m in models if model_type(m) == selected]
 
 
@@ -270,8 +336,10 @@ def print_model_check(model: dict[str, Any]) -> None:
     print(f"Tipe      : {model_type(model)}")
     print(f"Base price: {fmt_usd(model.get('base_price'))} USD")
     print(f"Deskripsi : {model.get('description') or '-'}")
-    if model_type(model) not in IMAGE_TYPES:
-        print("Catatan   : Model tersedia, tetapi bukan endpoint T2I/I2I yang dijalankan oleh script gambar ini.")
+    if "video" in model_type(model):
+        print("Catatan   : Untuk video, gunakan --video file.mp4; gunakan --source untuk gambar referensi.")
+    elif model_type(model) not in IMAGE_TYPES:
+        print("Catatan   : Periksa request_schema dan masukkan media melalui --input-json/--video/--source sesuai field model.")
 
 
 def export_models_file(models: list[dict[str, Any]], output: str) -> str:
@@ -340,7 +408,9 @@ def list_models(
     max_workers: int = 4,
 ) -> list[dict[str, Any]]:
     models = fetch_models(key)
-    if category != "all":
+    if category in {"video", "video-editing", "video-edit"}:
+        models = filter_catalog_models(models, category)
+    elif category != "all":
         models = [m for m in models if model_type(m) == category]
     else:
         models = [m for m in models if model_type(m) in IMAGE_TYPES]
@@ -377,7 +447,7 @@ def sort_price(model: dict[str, Any], effective_prices: bool = False) -> float:
 def print_model_catalog(models: list[dict[str, Any]], effective_prices: bool = False) -> None:
     models = sorted(models, key=lambda m: (sort_price(m, effective_prices), model_display_name(m).lower()))
     checked = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    print(f"\nWaveSpeedAI Image Models — harga katalog per {checked}")
+    print(f"\nWaveSpeedAI Models — harga katalog per {checked}")
     print(f"Total model ditemukan: {len(models)}")
     if effective_prices:
         print("Harga utama: discounted_price akun (bila tersedia); fallback: base_price.")
@@ -400,6 +470,28 @@ def print_model_catalog(models: list[dict[str, Any]], effective_prices: bool = F
         print("Tidak ada model kategori ini yang dikembalikan API untuk API key tersebut.")
     print("\nKeterangan: base_price adalah harga dasar katalog, bukan jaminan tagihan akhir.")
     print("Gunakan --estimate-price dengan input aktual untuk meminta kalkulasi parameter-spesifik.")
+
+
+def print_video_editing_catalog(models: list[dict[str, Any]]) -> None:
+    """Show the 25 curated video-editing endpoints and whether /models returns each."""
+    by_id = {str(m.get("model_id") or ""): m for m in models}
+    labels = {"prompt-edit": "PROMPT-BASED VIDEO EDITING", "swap": "CHARACTER / OBJECT SWAP", "post": "ERASING / POST-PRODUCTION"}
+    print("\nWaveSpeedAI — curated video editing catalog (25 endpoints)")
+    print("Availability is checked against the current API-key-visible /models catalog.")
+    print("Not listed means the endpoint was not returned for this API key; verify with --check-model.")
+    for group in ("prompt-edit", "swap", "post"):
+        print(f"\n[{labels[group]}]")
+        rows = [x for x in VIDEO_EDITING_CATALOG if x["group"] == group]
+        for index, item in enumerate(rows, 1):
+            model = by_id.get(item["model_id"])
+            if model:
+                status = "FOUND"
+                price = fmt_usd(model.get("base_price"))
+                type_name = model_type(model) or "unknown type"
+            else:
+                status, price, type_name = "NOT IN CATALOG", "n/a", "-"
+            print(f"{status:<14} {price:<12} {item['name']}\n{'':14} {item['model_id']} ({type_name})")
+    print(f"\nTotal curated endpoints: {len(VIDEO_EDITING_CATALOG)}")
 
 
 def export_prices_csv(models: list[dict[str, Any]], output: str, effective_prices: bool = False) -> str:
@@ -473,42 +565,85 @@ def default_model_input(model: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def auto_image_input_field(model: dict[str, Any]) -> str:
-    properties, _ = get_property_map(model)
-    preferred = [
-        "images", "image", "image_url", "image_urls", "input_image", "image_input",
-        "reference_images", "reference_image", "init_image", "source_image", "source_images",
-    ]
+def _preferred_schema_field(
+    properties: dict[str, Any], required: list[str], preferred: list[str], descriptor_terms: tuple[str, ...]
+) -> str | None:
+    """Select a schema field, preferring required properties over optional aliases."""
+    required_set = set(required)
+    for name in preferred:
+        if name in properties and name in required_set:
+            return name
     for name in preferred:
         if name in properties:
             return name
-    # Fallback to a schema property whose name/description suggests an image input.
     candidates = []
     for name, spec in properties.items():
         descriptor = f"{name} {spec.get('description', '') if isinstance(spec, dict) else ''}".lower()
-        if "image" in descriptor or "photo" in descriptor:
+        if any(term in descriptor for term in descriptor_terms):
             candidates.append(name)
+    for name in candidates:
+        if name in required_set:
+            return name
     if len(candidates) == 1:
         return candidates[0]
-    if len(candidates) > 1:
-        # Prefer arrays, then the first stable schema field.
-        for name in candidates:
-            if isinstance(properties.get(name), dict) and properties[name].get("type") == "array":
-                return name
-        return candidates[0]
-    raise WaveSpeedError(
-        "Tidak bisa mendeteksi field gambar dari schema model. Gunakan --source-field NAMA_FIELD "
-        "atau kirim URL gambar melalui --input-json."
+    for name in candidates:
+        if isinstance(properties.get(name), dict) and properties[name].get("type") == "array":
+            return name
+    return candidates[0] if candidates else None
+
+
+def auto_image_input_field(model: dict[str, Any]) -> str:
+    properties, required = get_property_map(model)
+    field = _preferred_schema_field(
+        properties, required,
+        ["images", "image", "reference_images", "reference_image", "face_image", "character_image",
+         "person_image", "image_url", "image_urls", "input_image", "image_input", "init_image",
+         "source_image", "source_images"],
+        ("image", "photo", "face"),
     )
+    if field:
+        return field
+    raise WaveSpeedError(
+        "Tidak bisa mendeteksi field gambar dari schema model. Gunakan --source-field NAMA_FIELD, "
+        "--upload NAMA_FIELD=FILE, atau isi URL gambar melalui --input-json."
+    )
+
+
+def auto_video_input_field(model: dict[str, Any]) -> str:
+    """Find the source-video field, including array fields such as `videos`."""
+    properties, required = get_property_map(model)
+    field = _preferred_schema_field(
+        properties, required,
+        ["videos", "video", "video_url", "video_urls", "input_video", "source_video", "video_input", "video_uri"],
+        ("video", "clip", "footage"),
+    )
+    if field:
+        return field
+    raise WaveSpeedError(
+        "Tidak bisa mendeteksi field video dari schema model. Gunakan --video-field NAMA_FIELD, "
+        "--upload NAMA_FIELD=FILE, atau isi URL video melalui --input-json."
+    )
+
+
+def parse_upload_assignments(assignments: list[str] | None) -> dict[str, list[str]]:
+    """Parse repeatable --upload FIELD=PATH arguments."""
+    grouped: dict[str, list[str]] = {}
+    for item in assignments or []:
+        field, separator, path = item.partition("=")
+        field, path = field.strip(), path.strip()
+        if not separator or not field or not path:
+            raise WaveSpeedError(f"Format --upload salah: {item!r}. Gunakan FIELD=PATH.")
+        grouped.setdefault(field, []).append(path)
+    return grouped
 
 
 def upload_file(path_text: str, key: str) -> str:
     path = Path(path_text).expanduser()
     if not path.is_file():
-        raise WaveSpeedError(f"File gambar tidak ditemukan: {path_text}")
+        raise WaveSpeedError(f"File media tidak ditemukan: {path_text}")
     size = path.stat().st_size
     if size <= 0:
-        raise WaveSpeedError(f"File gambar kosong: {path}")
+        raise WaveSpeedError(f"File media kosong: {path}")
     if size > MAX_UPLOAD_BYTES:
         raise WaveSpeedError(f"File melebihi batas upload WaveSpeed 200 MB: {path.name}")
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
@@ -572,12 +707,17 @@ def build_input(
     background: str | None = None,
     seed: int | None = None,
     num_images: int | None = None,
+    video_file: str | list[str] | None = None,
+    video_field: str | None = None,
+    upload_assignments: list[str] | None = None,
 ) -> dict[str, Any]:
     properties, required = get_property_map(model)
     data = default_model_input(model)
     if input_json:
         data.update(read_json_object(input_json))
     if prompt:
+        if "prompt" not in properties and properties:
+            raise WaveSpeedError("Model ini tidak memiliki field 'prompt'. Gunakan field yang benar melalui --input-json.")
         data["prompt"] = prompt
 
     if aspect:
@@ -586,7 +726,7 @@ def build_input(
             raise WaveSpeedError("Model ini tidak menunjukkan field aspect_ratio/image_size; atur melalui --input-json.")
         data[field] = aspect
     if resolution:
-        field = "resolution" if "resolution" in properties else ("size" if "size" in properties else None)
+        field = next((name for name in ("resolution", "target_resolution", "output_resolution", "size") if name in properties), None)
         if not field:
             raise WaveSpeedError("Model ini tidak menunjukkan field resolution/size; atur melalui --input-json.")
         data[field] = resolution
@@ -608,43 +748,61 @@ def build_input(
             raise WaveSpeedError("Model ini tidak menunjukkan parameter jumlah gambar.")
         data[field] = num_images
 
-    sources = source_files or []
-    if sources:
-        if model_type(model) != "image-to-image":
-            raise WaveSpeedError(
-                f"Model {model.get('model_id')} bertipe {model_type(model)}, bukan image-to-image. "
-                "Jangan kirim --source ke endpoint text-to-image."
-            )
-        field = source_field or auto_image_input_field(model)
+    def upload_to_field(field: str, paths: list[str]) -> None:
         if field not in properties:
-            raise WaveSpeedError(f"Field --source-field '{field}' tidak ada pada schema model.")
-        uploaded = [upload_file(p, key) for p in sources]
-        field_type = properties[field].get("type") if isinstance(properties[field], dict) else None
-        if field_type == "array" or field in {"images", "image_urls", "reference_images", "source_images"}:
+            raise WaveSpeedError(f"Field upload '{field}' tidak ditemukan pada schema model.")
+        if not paths:
+            return
+        uploaded = [upload_file(path, key) for path in paths]
+        spec = properties.get(field, {})
+        field_type = spec.get("type") if isinstance(spec, dict) else None
+        is_array = field_type == "array"
+        if is_array:
+            min_items = spec.get("minItems") if isinstance(spec, dict) else None
+            max_items = spec.get("maxItems") if isinstance(spec, dict) else None
+            if isinstance(min_items, int) and len(uploaded) < min_items:
+                raise WaveSpeedError(f"Field '{field}' memerlukan minimal {min_items} file; diterima {len(uploaded)}.")
+            if isinstance(max_items, int) and len(uploaded) > max_items:
+                raise WaveSpeedError(f"Field '{field}' menerima maksimal {max_items} file; diterima {len(uploaded)}.")
             data[field] = uploaded
         else:
             if len(uploaded) != 1:
-                raise WaveSpeedError(f"Field gambar '{field}' bersifat tunggal; model hanya menerima satu file --source.")
+                raise WaveSpeedError(f"Field '{field}' bersifat tunggal; kirim satu file saja atau gunakan field array sesuai schema.")
             data[field] = uploaded[0]
 
-    missing = [field for field in required if field not in data or data[field] in (None, "")]
-    if model_type(model) == "image-to-image":
-        image_field = source_field or next(
-            (name for name in ("images", "image", "image_url", "image_urls", "input_image", "image_input", "reference_images", "reference_image", "init_image", "source_image") if name in properties),
-            None,
-        )
-        if image_field:
-            image_value = data.get(image_field)
-            no_reference = image_value in (None, "", [])
-            if no_reference:
-                raise WaveSpeedError(
-                    f"Model image-to-image memerlukan gambar referensi pada field '{image_field}'. "
-                    "Gunakan --source file1.jpg atau isi URL gambar pada --input-json."
-                )
+    # --source uploads reference images. The actual field name is schema-driven
+    # (e.g. images for P-Video, image for PixVerse Swap or LTX Control).
+    sources = source_files or []
+    if sources:
+        if model_type(model) == "text-to-image":
+            raise WaveSpeedError("Model text-to-image tidak menerima --source. Gunakan model editing atau --input-json sesuai schema.")
+        image_field = source_field or auto_image_input_field(model)
+        upload_to_field(image_field, sources)
+
+    # --video accepts one or more local clips. Models such as Auto Clip use an
+    # array field `videos`; most video editors use a scalar `video` field.
+    video_paths = [video_file] if isinstance(video_file, str) and video_file else list(video_file or [])
+    video_paths = [path for path in video_paths if path]
+    if video_paths:
+        field = video_field or auto_video_input_field(model)
+        upload_to_field(field, video_paths)
+
+    # Explicit --upload FIELD=PATH handles audio references, masks, extra image
+    # inputs, and any other file-valued schema property without guessing.
+    explicit_uploads = parse_upload_assignments(upload_assignments)
+    for field, paths in explicit_uploads.items():
+        if field in {source_field, video_field} and field:
+            raise WaveSpeedError(f"Field '{field}' sudah dipetakan melalui --source/--video; jangan unggah dua kali.")
+        upload_to_field(field, paths)
+
+    def is_missing(value: Any) -> bool:
+        return value is None or value == "" or value == []
+
+    missing = [field for field in required if field not in data or is_missing(data[field])]
     if missing:
         raise WaveSpeedError(
             "Parameter wajib belum tersedia: " + ", ".join(missing) + ". "
-            "Periksa schema model dan lengkapi dengan --input-json/--source."
+            "Periksa schema model dan lengkapi dengan --input-json, --video, atau --source."
         )
     if not data:
         raise WaveSpeedError("Input model kosong. Tambahkan --prompt atau --input-json.")
@@ -664,9 +822,18 @@ def estimate_price(key: str, model_id: str, input_data: dict[str, Any] | None = 
 def submit_task(key: str, model_id: str, input_data: dict[str, Any]) -> dict[str, Any]:
     url = f"{API_BASE}/{model_id.lstrip('/')}"
     log(f"[WaveSpeed] Submit model: {model_id}")
-    response = request_with_retry(
-        "POST", url, headers=auth_headers(key, True), json_body=input_data, timeout=(15, 90), retries=2
-    )
+    # Do not automatically retry task submission. WaveSpeed warns that a retry
+    # after an ambiguous failure can create a second billable prediction.
+    try:
+        response = request_with_retry(
+            "POST", url, headers=auth_headers(key, True), json_body=input_data,
+            timeout=(15, 90), retries=0,
+        )
+    except WaveSpeedError as exc:
+        raise WaveSpeedError(
+            f"Submit tidak dapat dipastikan selesai: {exc}. Periksa History/predictions WaveSpeed "
+            "sebelum mencoba submit ulang agar tidak membuat tugas berbayar ganda."
+        ) from exc
     payload = decode_response(response, "Submit prediction")
     data = payload.get("data") or {}
     if not isinstance(data, dict):
@@ -721,7 +888,7 @@ def output_urls(outputs: Any) -> list[str]:
                 found.append(value)
         elif isinstance(value, dict):
             for key, item in value.items():
-                if str(key).lower() in {"url", "image_url", "download_url", "file_url", "output_url"}:
+                if str(key).lower() in {"url", "image_url", "video_url", "video", "download_url", "file_url", "output_url", "output_video", "output_image"}:
                     walk(item)
                 elif isinstance(item, (dict, list)):
                     walk(item)
@@ -741,16 +908,25 @@ def download_outputs(outputs: Any, output_dir: str) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     paths: list[str] = []
     for index, url in enumerate(urls, 1):
-        name = Path(url.split("?", 1)[0]).name or f"image-{index}.png"
-        if not Path(name).suffix:
-            name += ".png"
+        name = Path(url.split("?", 1)[0]).name or f"output-{index}"
         target = folder / name
-        if target.exists():
-            target = folder / f"{target.stem}-{index}{target.suffix}"
         log(f"Download output {index}/{len(urls)}: {target}")
         response = request_with_retry("GET", url, timeout=(20, 180), retries=3)
         if response.status_code >= 400:
             raise WaveSpeedError(f"Download gagal HTTP {response.status_code}: {url}")
+        if not target.suffix:
+            disposition = response.headers.get("Content-Disposition", "")
+            match = re.search(r"filename\*?=(?:UTF-8''|\")?([^;\"]+)", disposition, re.IGNORECASE)
+            if match:
+                header_name = Path(match.group(1).strip().strip('\"')).name
+                if Path(header_name).suffix:
+                    target = target.with_name(header_name)
+            if not target.suffix:
+                content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].lower()
+                extension = mimetypes.guess_extension(content_type) or ".bin"
+                target = target.with_suffix(extension)
+        if target.exists():
+            target = folder / f"{target.stem}-{index}{target.suffix}"
         target.write_bytes(response.content)
         paths.append(str(target.resolve()))
     return paths
@@ -764,6 +940,9 @@ def generate_image(
     input_json: str = "",
     source_files: list[str] | None = None,
     source_field: str = "",
+    video_file: str | list[str] = "",
+    video_field: str = "",
+    upload_assignments: list[str] | None = None,
     output_dir: str = "results/",
     no_download: bool = False,
     timeout_seconds: int = 3600,
@@ -788,15 +967,15 @@ def generate_image(
         elif len(matches) > 1:
             raise WaveSpeedError(f"Nama model '{model_id}' tidak unik; gunakan model_id lengkap.")
         else:
-            raise WaveSpeedError(f"Model ID tidak ditemukan/tersedia: {model_id}. Jalankan --list-image-models.")
-    if model_type(model) not in IMAGE_TYPES:
-        raise WaveSpeedError(f"Model {model_id} bertipe {model_type(model)!r}; script ini khusus text-to-image dan image-to-image.")
+            raise WaveSpeedError(f"Model ID tidak ditemukan/tersedia: {model_id}. Jalankan --search-model untuk mencari model atau --list-video-models untuk kategori video.")
     data = build_input(
         model=model, prompt=prompt or None, input_json=input_json or None,
         source_files=source_files, source_field=source_field or None, key=key,
         aspect=aspect or None, resolution=resolution or None,
         output_format=output_format or None, background=background or None,
         seed=seed, num_images=num_images,
+        video_file=video_file or None, video_field=video_field or None,
+        upload_assignments=upload_assignments,
     )
     if print_input:
         log("Input JSON:")
@@ -830,22 +1009,25 @@ def generate_image(
 
 
 def print_ai_guidance() -> None:
-    print("WAVESPEED AI AGENT GUIDANCE — IMAGE GENERATION")
-    print("- Text-to-image: use a model with catalog type 'text-to-image'; requires a descriptive prompt.")
-    print("- Image-to-image: use a model with catalog type 'image-to-image'; pass at least one source image.")
-    print("- Multiple references: only send multiple images when the selected model schema allows an array/multiple files.")
-    print("- Read each model's request_schema; image field names and resolution/quality parameters differ by model.")
-    print("- Transparent background: only use background='transparent' when the model schema/docs explicitly support it; request PNG where supported. Prompt wording alone does not guarantee an alpha channel.")
-    print("- Price: query POST /api/v3/model/price using the complete model_id and exact input parameters. Base price can differ from the final charge.")
+    print("WAVESPEED AI AGENT GUIDANCE — IMAGE + VIDEO")
+    print("- Text-to-image: select a model with catalog type 'text-to-image'; provide a prompt.")
+    print("- Image-to-image: select a model with catalog type 'image-to-image'; pass --source image(s).")
+    print("- Video editing / character swap: pass the source clip with --video and reference person image(s) with --source.")
+    print("- Read each model's live request_schema. Field names, image counts, durations, and options differ by model.")
+    print("- Use --input-json for model-specific options such as roles, save_audio, ignore_audio, mode, and audio_mode.")
+    print("- Local image/video files are uploaded using WaveSpeedAI direct upload; URLs can be supplied in --input-json.")
+    print("- Price: query POST /api/v3/model/price with the exact model_id and request input; duration/resolution can affect video prices.")
 
 
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="WaveSpeedAI-only image generation CLI: Text-to-Image, Image-to-Image, live catalog, pricing and MCP.",
+        description="WaveSpeedAI media CLI: image generation/editing, video editing/character swap, live catalog, pricing and MCP.",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=(
             "EXAMPLES:\n"
             "  python wavespeed.py --list-image-models\n"
+            "  python wavespeed.py --list-video-models\n"
+            "  python wavespeed.py --list-video-editing-models\n"
             "  python wavespeed.py --list-image-models --effective-prices\n"
             "  python wavespeed.py --search-model nano-banana\n"
             "  python wavespeed.py --check-model bytedance/seedream-v5.5/edit\n"
@@ -856,16 +1038,21 @@ def make_parser() -> argparse.ArgumentParser:
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt \"re-style this\" --source input.jpg\n"
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt \"combine refs\" --source a.jpg b.jpg\n"
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --estimate-price --prompt \"retouch\" --source input.jpg\n"
+            "  python wavespeed.py --model pruna-ai/p-video/replace --video input.mp4 --source character.png --resolution 720p\n"
+            "  python wavespeed.py --model wavespeed-ai/openjutsu/character-swap --video input.mp4 --source person1.png person2.png --input-json '{\"roles\":[\"left person\",\"right person\"]}'\n"
             "  python wavespeed.py --mcp\n"
         ),
     )
     parser.add_argument("--model", help="WaveSpeed model_id from the model catalog")
     parser.add_argument("--prompt", help="text prompt / edit instruction")
     parser.add_argument("--input-json", help="model-specific JSON file or inline object")
-    parser.add_argument("--source", nargs="+", default=[], metavar="IMAGE", help="local image file(s) for image-to-image models")
-    parser.add_argument("--source-field", help="override image input field detected from model schema")
+    parser.add_argument("--source", nargs="+", default=[], metavar="IMAGE", help="local reference image(s): image editing or video character replacement")
+    parser.add_argument("--source-field", help="override reference-image input field detected from model schema")
+    parser.add_argument("--video", nargs="+", default=[], metavar="VIDEO", help="one or more local source video files (supports array fields such as Auto Clip videos[])")
+    parser.add_argument("--video-field", help="override source-video input field detected from model schema")
+    parser.add_argument("--upload", action="append", default=[], metavar="FIELD=FILE", help="upload a local file to an exact schema field; repeat for arrays/audio/masks, e.g. --upload reference_audios=voice.wav")
     parser.add_argument("--aspect", help="aspect ratio; mapped only if schema supports aspect_ratio/image_size")
-    parser.add_argument("--resolution", help="resolution value as required by the model schema (for example 1k, 2k, 1024*1024)")
+    parser.add_argument("--resolution", help="resolution value; maps to resolution/target_resolution/output_resolution/size when supported")
     parser.add_argument("--output-format", help="output_format value when supported by the model")
     parser.add_argument("--background", choices=["auto", "transparent", "opaque"], help="background mode only when supported by the chosen model")
     parser.add_argument("--seed", type=int, help="seed when supported by the chosen model")
@@ -873,16 +1060,18 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-image-models", action="store_true", help="list all account-visible T2I + I2I models, sorted by price")
     parser.add_argument("--list-text-to-image", action="store_true", help="list only text-to-image models")
     parser.add_argument("--list-image-to-image", action="store_true", help="list only image-to-image models")
+    parser.add_argument("--list-video-models", action="store_true", help="list all account-visible models with video types plus known video-edit IDs")
+    parser.add_argument("--list-video-editing-models", action="store_true", help="show the 25 curated editing/swap/post-production endpoints and live catalog availability")
     parser.add_argument("--search-model", metavar="KEYWORD", help="search live model catalog by keyword/name/model_id/description")
-    parser.add_argument("--search-type", default="all", help="optional exact model type filter; e.g. all, text-to-image, image-to-image, text-to-video")
+    parser.add_argument("--search-type", default="all", help="model type filter; supports all, video, video-editing, or an exact catalog type")
     parser.add_argument("--check-model", metavar="MODEL_ID_OR_NAME", help="check whether one model is present in the live catalog")
     parser.add_argument("--check-price", metavar="MODEL_ID_OR_NAME", help="check base price and account discount; combine with --input-json for a request-specific quote")
     parser.add_argument("--model-schema", metavar="MODEL_ID_OR_NAME", help="print required/optional input schema for a catalog model")
     parser.add_argument("--export-models", metavar="FILE", help="export the full live catalog to .json or .csv")
     parser.add_argument("--effective-prices", action="store_true", help="query account-specific discounted_price per model (more API calls)")
     parser.add_argument("--export-prices", metavar="CSV", help="export current model catalog/prices to CSV")
-    parser.add_argument("--show-price-snapshot", action="store_true", help="show selected WaveSpeed image prices checked on 2026-12-20 (no API call)")
-    parser.add_argument("--show-agent-guidance", action="store_true", help="print image-model selection and transparent-background rules")
+    parser.add_argument("--show-price-snapshot", action="store_true", help="show selected WaveSpeed image price snapshot checked on 2026-12-20 (no API call)")
+    parser.add_argument("--show-agent-guidance", action="store_true", help="print image/video model selection guidance")
     parser.add_argument("--estimate-price", action="store_true", help="estimate the selected request price without generating")
     parser.add_argument("--api-key", help=f"override {API_KEY_ENV} environment variable")
     parser.add_argument("--mcp", action="store_true", help="run local MCP STDIO server for Goose/OpenCode")
@@ -900,14 +1089,14 @@ def run_mcp_server() -> None:
     except ImportError as exc:
         raise WaveSpeedError("MCP SDK belum terpasang. Jalankan: python -m pip install 'mcp>=1.30,<2'") from exc
 
-    server = FastMCP("wavespeed-image")
+    server = FastMCP("wavespeed-media")
 
     @server.tool()
     def wavespeed_list_image_models(category: str = "all", effective_prices: bool = False) -> str:
-        """List current WaveSpeedAI text-to-image and image-to-image models, sorted by price. category: all, text-to-image, or image-to-image."""
+        """List current WaveSpeedAI image models, sorted by price. category: all, text-to-image, or image-to-image."""
         key = get_api_key()
         if category not in {"all", "text-to-image", "image-to-image"}:
-            return "ERROR: category harus all, text-to-image, atau image-to-image."
+            return "ERROR: category harus all, text-to-image, atau image-to-image. Gunakan wavespeed_list_video_models untuk video."
         try:
             models = list_models(key, category, effective_prices)
             # MCP returns concise tabular text.
@@ -920,6 +1109,36 @@ def run_mcp_server() -> None:
             return "\n".join(rows)
         except Exception as exc:
             return f"ERROR WaveSpeed catalog: {exc}"
+
+    @server.tool()
+    def wavespeed_list_video_models() -> str:
+        """List current WaveSpeed video models, including IDs in the curated video-editing directory, sorted by base price."""
+        key = get_api_key()
+        try:
+            models = list_models(key, "video", False)
+            rows = [f"WaveSpeed video catalog ({len(models)} models), sorted by base price:"]
+            for m in sorted(models, key=lambda x: (sort_price(x, False), model_display_name(x).lower())):
+                rows.append(f"{model_type(m)} | {fmt_usd(m.get('base_price'))} | {model_display_name(m)} | {m.get('model_id')}")
+            return "\n".join(rows)
+        except Exception as exc:
+            return f"ERROR WaveSpeed video catalog: {exc}"
+
+    @server.tool()
+    def wavespeed_list_video_editing_models() -> str:
+        """Show the 25 curated video-editing/swap/post-production model IDs and live availability for this API key."""
+        key = get_api_key()
+        try:
+            models = fetch_models(key)
+            by_id = {str(m.get("model_id") or ""): m for m in models}
+            rows = ["WaveSpeed curated video editing catalog:"]
+            for item in VIDEO_EDITING_CATALOG:
+                model = by_id.get(item["model_id"])
+                status = "FOUND" if model else "NOT IN CATALOG"
+                price = fmt_usd(model.get("base_price")) if model else "n/a"
+                rows.append(f"{status} | {price} | {item['name']} | {item['model_id']} | {item['url']}")
+            return "\n".join(rows)
+        except Exception as exc:
+            return f"ERROR WaveSpeed curated video catalog: {exc}"
 
     @server.tool()
     def wavespeed_search_models(query: str = "", category: str = "all") -> str:
@@ -1009,6 +1228,17 @@ def run_mcp_server() -> None:
             return f"ERROR WaveSpeed pricing: {exc}"
 
     @server.tool()
+    def wavespeed_estimate_model_price(model_id: str, input_json: str = "") -> str:
+        """Estimate pricing for any WaveSpeed model (image, video, audio, or editing). input_json may be a JSON object string or file path."""
+        key = get_api_key()
+        try:
+            data = read_json_object(input_json) if input_json else None
+            result = estimate_price(key, model_id, data)
+            return json.dumps(result, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return f"ERROR WaveSpeed model pricing: {exc}"
+
+    @server.tool()
     def wavespeed_generate_image(
         model_id: str,
         prompt: str = "",
@@ -1019,7 +1249,7 @@ def run_mcp_server() -> None:
         no_download: bool = False,
         timeout_seconds: int = 3600,
     ) -> str:
-        """Generate with a WaveSpeedAI T2I or I2I model. For I2I, source_files_json is a JSON array of local image paths. Use input_json for model-specific settings."""
+        """Generate with a WaveSpeedAI image model. source_files_json is a JSON array of local image paths. Use input_json for model-specific settings."""
         key = get_api_key()
         try:
             source_files = json.loads(source_files_json or "[]")
@@ -1035,18 +1265,64 @@ def run_mcp_server() -> None:
             return f"ERROR WaveSpeed generation: {exc}"
 
     @server.tool()
+    def wavespeed_generate_video(
+        model_id: str,
+        video_file: str = "",
+        video_files_json: str = "[]",
+        reference_images_json: str = "[]",
+        uploads_json: str = "{}",
+        prompt: str = "",
+        input_json: str = "",
+        source_field: str = "",
+        video_field: str = "",
+        output_dir: str = "results/",
+        no_download: bool = False,
+        timeout_seconds: int = 3600,
+    ) -> str:
+        """Run any schema-compatible WaveSpeed video editing/swap model. video_file is one local clip (legacy); video_files_json is a JSON array for models such as Auto Clip; reference_images_json is a JSON array of images; uploads_json maps extra schema fields (audio, masks, reference files) to one path or an array of paths."""
+        key = get_api_key()
+        try:
+            reference_images = json.loads(reference_images_json or "[]")
+            video_files = json.loads(video_files_json or "[]")
+            uploads_obj = json.loads(uploads_json or "{}")
+            if not isinstance(video_files, list) or not all(isinstance(x, str) for x in video_files):
+                return "ERROR: video_files_json harus berupa JSON array string path."
+            if video_file:
+                video_files = [video_file] + video_files
+            if not isinstance(reference_images, list) or not all(isinstance(x, str) for x in reference_images):
+                return "ERROR: reference_images_json harus berupa JSON array string path."
+            if not isinstance(uploads_obj, dict):
+                return "ERROR: uploads_json harus berupa object {field: path atau [paths]}."
+            upload_assignments = []
+            for field, paths in uploads_obj.items():
+                values = paths if isinstance(paths, list) else [paths]
+                if not all(isinstance(x, str) for x in values):
+                    return f"ERROR: uploads_json field {field!r} harus berisi path string."
+                upload_assignments.extend(f"{field}={path}" for path in values)
+            return generate_image(
+                key=key, model_id=model_id, prompt=prompt, input_json=input_json,
+                source_files=reference_images, source_field=source_field,
+                video_file=video_files, video_field=video_field, upload_assignments=upload_assignments,
+                output_dir=output_dir, no_download=no_download,
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception as exc:
+            return f"ERROR WaveSpeed video generation: {exc}"
+
+    @server.tool()
     def wavespeed_image_agent_guidance() -> str:
-        """Explain how to choose WaveSpeed text-to-image vs image-to-image and when transparency is safe to request."""
+        """Explain how to choose WaveSpeed image/video models and pass references."""
         return (
-            "WaveSpeed image agent guidance:\n"
-            "- T2I uses catalog type text-to-image and prompt.\n"
-            "- I2I uses catalog type image-to-image, prompt and local source file(s).\n"
-            "- Read the selected model's request_schema; source field names and supported parameters differ.\n"
-            "- Transparent background must be supported by the model; background='transparent' is not universal. Prompt wording alone does not create alpha.\n"
-            "- Search: use wavespeed_search_models with a keyword and optional exact catalog type.\n"
-            "- Availability: use wavespeed_check_model before selecting a model.\n"
-            "- Schema: use wavespeed_get_model_schema to inspect required and optional parameters.\n"
-            "- Price: use wavespeed_check_model_price without input_json for base price/discount, or with exact input_json for a dynamic quote. Base price can differ from the final charge."
+            "WaveSpeed media agent guidance:\n"
+            "- T2I uses a text-to-image model and a prompt.\n"
+            "- I2I uses --source for local source/reference image(s).\n"
+            "- Video editing / character swap uses --video for one or more source clips and --source for reference images.\n"
+            "- Array-valued source fields (for example Auto Clip `videos`) are populated automatically when the schema declares an array.\n"
+            "- Use repeated --upload FIELD=PATH for audio references, mask images, and any extra schema media fields.\n"
+            "- Check the live request_schema before generation; use input_json for model-specific fields such as roles/audio options.\n"
+            "- Video models can have strict duration, image-count, resolution, and format limits.\n"
+            "- Availability: wavespeed_check_model. Schema: wavespeed_get_model_schema. Search: wavespeed_search_models.\n"
+            "- Price: request an input-specific estimate with wavespeed_check_model_price and exact input JSON."
         )
 
     server.run(transport="stdio")
@@ -1069,7 +1345,7 @@ def main() -> int:
             print(f"\nERROR: {exc}", file=sys.stderr)
             return 1
     wants_discovery = any((
-        args.list_image_models, args.list_text_to_image, args.list_image_to_image,
+        args.list_image_models, args.list_text_to_image, args.list_image_to_image, args.list_video_models, args.list_video_editing_models,
         args.export_prices, args.search_model, args.check_model, args.check_price,
         args.model_schema, args.export_models,
     ))
@@ -1103,7 +1379,7 @@ def main() -> int:
                         "Gunakan --search-model untuk mencari model yang benar."
                     )
                 has_quote_inputs = bool(
-                    args.input_json or args.prompt or args.source or args.aspect or args.resolution
+                    args.input_json or args.prompt or args.source or args.video or args.upload or args.aspect or args.resolution
                     or args.output_format or args.background or args.seed is not None
                     or args.num_images is not None
                 )
@@ -1122,6 +1398,9 @@ def main() -> int:
                         background=args.background or None,
                         seed=args.seed,
                         num_images=args.num_images,
+                        video_file=args.video or None,
+                        video_field=args.video_field or None,
+                        upload_assignments=args.upload,
                     )
                 price_data = estimate_price(key, str(model.get("model_id")), quote_input)
                 print(f"Model      : {model_display_name(model)}")
@@ -1164,11 +1443,18 @@ def main() -> int:
                 print(f"Total model: {len(models)}\nKatalog tersimpan: {saved}")
                 return 0
 
+            if args.list_video_editing_models:
+                live_models = fetch_models(key)
+                print_video_editing_catalog(live_models)
+                return 0
+
             category = "all"
             if args.list_text_to_image:
                 category = "text-to-image"
             elif args.list_image_to_image:
                 category = "image-to-image"
+            elif args.list_video_models:
+                category = "video"
             models = list_models(key, category, effective_prices=args.effective_prices)
             print_model_catalog(models, args.effective_prices)
             if args.export_prices:
@@ -1178,7 +1464,7 @@ def main() -> int:
             print(f"\nERROR: {exc}", file=sys.stderr)
             return 1
     if not args.model:
-        parser.error("Gunakan --model untuk generasi, --list-image-models untuk katalog, --search-model untuk pencarian, atau --check-model/--check-price/--model-schema untuk pemeriksaan model.")
+        parser.error("Gunakan --model untuk generasi, --list-image-models/--list-video-models/--list-video-editing-models untuk katalog, --search-model untuk pencarian, atau --check-model/--check-price/--model-schema untuk pemeriksaan model.")
     try:
         key = get_api_key(args.api_key)
         generate_image(
@@ -1188,6 +1474,9 @@ def main() -> int:
             input_json=args.input_json or "",
             source_files=args.source,
             source_field=args.source_field or "",
+            video_file=args.video or [],
+            video_field=args.video_field or "",
+            upload_assignments=args.upload,
             output_dir=args.out,
             no_download=args.no_download,
             timeout_seconds=max(0, args.timeout),
