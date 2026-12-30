@@ -4,6 +4,7 @@
 
 MODES:
   - media (default): image/video/audio Market tasks, upload, polling, download.
+  - Music API: dedicated actions for KIE music generation, audio upload/cover/extend, stems, MIDI, lyrics, voice, WAV and MP4.
   - chat: LLM chat using KIE vendor protocols (OpenAI Chat, OpenAI Responses,
     or Anthropic Messages).
   - mcp: MCP STDIO server for Goose, OpenCode, and other MCP clients.
@@ -17,7 +18,20 @@ QUICK START:
   $env:KIE_API_KEY = "YOUR_KEY"
   setx KIE_API_KEY "YOUR_KEY"
 
-MEDIA EXAMPLES:
+MEDIA & MUSIC EXAMPLES:
+  # List every supported KIE Music API action
+  python kie.py --list-music-actions
+  # Generate a track (defaults to non-custom mode, V6)
+  python kie.py --music-action generate --prompt "Indonesian pop song"
+  # Upload local audio automatically, then cover/restyle it
+  python kie.py --music-action upload-and-cover-audio --source demo.mp3 --input-json cover.json
+  # Upload a local file only and print the temporary KIE URL
+  python kie.py --upload-file demo.mp3
+  # Blend two local files; their URLs become input.upload_url_list
+  python kie.py --music-action mashup --source song-a.mp3 song-b.mp3 --input-json mashup.json
+  # Restore playable links from an older completed music task
+  python kie.py --music-action recovery-audio --input-json recovery.json
+  # Existing image/video media features remain available
   python kie.py --list-image-models
   python kie.py --model zimage --prompt "studio product photo"
   python kie.py --model seedream55 --prompt "studio product photo" --aspect 16:9 --resolution 2K
@@ -144,6 +158,53 @@ UPLOAD_BASE = "https://kieai.redpandaai.co"
 CREATE_URL = f"{API_BASE}/api/v1/jobs/createTask"
 STATUS_URL = f"{API_BASE}/api/v1/jobs/recordInfo"
 UPLOAD_URL = f"{UPLOAD_BASE}/api/file-stream-upload"
+
+
+# KIE Music API actions documented at https://kie.ai/music-api.
+# Prices are indicative and can change; check KIE's live pricing page before use.
+MUSIC_API_ACTIONS: dict[str, dict[str, Any]] = {
+    "generate": {"model": "ai-music-api/generate", "description": "Generate complete vocal/instrumental songs (V6 family)", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/generate-music"},
+    "extend": {"model": "ai-music-api/extend", "description": "Extend a KIE-generated track from audio_id + continue_at", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/extend-music"},
+    "upload-and-cover-audio": {"model": "ai-music-api/upload-and-cover-audio", "description": "Cover/restyle uploaded audio while retaining its melody", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/upload-and-cover-audio"},
+    "upload-and-extend-audio": {"model": "ai-music-api/upload-and-extend-audio", "description": "Extend local/external audio uploaded via upload_url", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/upload-and-extend-audio"},
+    "add-vocals": {"model": "ai-music-api/add-vocals", "description": "Add AI singing to uploaded instrumental/audio", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/add-vocals"},
+    "add-instrumental": {"model": "ai-music-api/add-instrumental", "description": "Generate instrumental accompaniment for uploaded vocals/audio", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/add-instrumental"},
+    "mashup": {"model": "ai-music-api/mashup", "description": "Blend two uploaded audio tracks", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/suno-api/generate-mashup"},
+    "replace-section": {"model": "ai-music-api/replace-section", "description": "Regenerate a selected section (up to 50% of the track)", "price": "5 credits / ~$0.025", "docs": "https://docs.kie.ai/suno-api/replace-section"},
+    "separate-vocals": {"model": "ai-music-api/separate-vocals", "description": "Separate vocals/instruments (2-stem, advanced, or up to 12-stem)", "price": "10–50 credits / ~$0.05–$0.25", "docs": "https://docs.kie.ai/suno-api/separate-vocals"},
+    "generate-midi-from-audio": {"model": "ai-music-api/generate-midi-from-audio", "description": "Extract MIDI note data from a completed stem-separation task", "price": "Free", "docs": "https://docs.kie.ai/suno-api/generate-midi"},
+    "convert-to-wav-format": {"model": "ai-music-api/convert-to-wav-format", "description": "Convert a generated song or separated stem to WAV", "price": "0.4 credits / ~$0.002", "docs": "https://docs.kie.ai/suno-api/convert-to-wav"},
+    "generate-lyrics": {"model": "ai-music-api/generate-lyrics", "description": "Generate lyric variations from a prompt", "price": "0.4 credits / ~$0.002", "docs": "https://docs.kie.ai/suno-api/generate-lyrics"},
+    "boost-music-style": {"model": "ai-music-api/boost-music-style", "description": "Expand/refine short music style tags", "price": "0.4 credits / ~$0.002", "docs": "https://docs.kie.ai/suno-api/boost-music-style"},
+    "timestamped-lyrics": {"model": "ai-music-api/timeStamped-lyrics", "description": "Get word-aligned lyrics and waveform data (synchronous response)", "price": "0.5 credits / ~$0.0025", "docs": "https://docs.kie.ai/suno-api/get-timestamped-lyrics"},
+    "create-music-video": {"model": "ai-music-api/create-music-video", "description": "Render an MP4 visualizer for a generated track", "price": "2 credits / ~$0.01", "docs": "https://docs.kie.ai/suno-api/create-music-video"},
+    "sounds": {"model": "ai-music-api/sounds", "description": "Generate short sound effects/loops", "price": "2.5 credits / ~$0.0125", "docs": "https://docs.kie.ai/suno-api/generate-sounds"},
+    "speech": {"model": "ai-music-api/speech", "description": "Generate spoken-word audio (simple or advanced mode)", "price": "12 credits / ~$0.06", "docs": "https://docs.kie.ai/46863003e0"},
+    "cover-generate": {"model": "ai-music-api/cover-generate", "description": "Generate cover-art images for a completed music task", "price": "Check KIE pricing", "docs": "https://docs.kie.ai/suno-api/cover-suno"},
+    "generate-persona": {"model": "ai-music-api/generate-persona", "description": "Create a reusable style persona from generated music", "price": "Free", "docs": "https://docs.kie.ai/suno-api/generate-persona"},
+    "validation-phrase": {"model": "ai-music-api/validation-phrase", "description": "Start custom-voice validation from a source voice sample", "price": "Free", "docs": "https://docs.kie.ai/suno-api/suno-voice-validate"},
+    "create-voice": {"model": "ai-music-api/create-voice", "description": "Create a reusable custom voice from verification audio", "price": "Free", "docs": "https://docs.kie.ai/suno-api/suno-voice-generate"},
+    "regenerate-phrase": {"model": "ai-music-api/regenerate-phrase", "description": "Regenerate a custom-voice verification phrase", "price": "Free", "docs": "https://docs.kie.ai/suno-api/suno-voice-regenerate"},
+    "check-voice": {"model": "ai-music-api/check-voice", "description": "Check whether a custom voice is available (synchronous response)", "price": "Free", "docs": "https://docs.kie.ai/suno-api/suno-voice-check-voice"},
+    "recovery-audio": {"model": "ai-music-api/suno-recovery-audio", "description": "Recover playable audio URLs for a previously completed music task", "price": "Check KIE pricing", "docs": "https://docs.kie.ai/suno-api/recovery-audio"},
+}
+
+# For --source convenience: upload local files first, then inject the returned
+# KIE URL into the exact field expected by that Music API model.
+MUSIC_SOURCE_FIELDS = {
+    "upload-and-cover-audio": "upload_url",
+    "upload-and-extend-audio": "upload_url",
+    "add-vocals": "upload_url",
+    "add-instrumental": "upload_url",
+    "mashup": "upload_url_list",
+    "validation-phrase": "voice_url",
+    "create-voice": "verify_url",
+    "separate-vocals": "audio_url",
+}
+MUSIC_LIST_FIELDS = {"upload_url_list", "audio_urls", "image_urls", "video_urls", "midi_urls"}
+MUSIC_SYNC_ACTIONS = {"timestamped-lyrics", "check-voice"}
+MUSIC_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"}
+MUSIC_AUDIO_MAX_BYTES = 200 * 1024 * 1024  # Playground audio upload limit shown by KIE.
 
 # Exact model IDs preserved from the four uploaded scripts.
 PRESETS = {
@@ -1316,6 +1377,381 @@ def upload_file(path_text: str, key: str) -> str:
     return str(url)
 
 
+def resolve_music_action(action_or_model: str) -> tuple[str, str]:
+    """Resolve a Music API action alias or accept a full ai-music-api model ID."""
+    value = (action_or_model or "").strip()
+    if not value:
+        raise KieError("Music action kosong. Gunakan --list-music-actions.")
+    needle = value.lower()
+    for action, config in MUSIC_API_ACTIONS.items():
+        if needle in (action.lower(), config["model"].lower()):
+            return action, str(config["model"])
+    if needle.startswith("ai-music-api/"):
+        # Permit new KIE Music API model IDs that are not yet in the local alias list.
+        return needle.split("/", 1)[1], value
+    raise KieError(
+        f"Music action/model tidak dikenal: {value}. Gunakan --list-music-actions "
+        "atau berikan model ID ai-music-api/<model>."
+    )
+
+
+def print_music_actions() -> None:
+    print("KIE.ai Music API actions (current documentation; indicative prices in USD):")
+    print(f"{'ACTION':<27} {'PRICE':<28} {'MODEL ID'}")
+    print("-" * 112)
+    for action, item in MUSIC_API_ACTIONS.items():
+        print(f"{action:<27} {item['price']:<28} {item['model']}")
+    print("\nDocs: https://kie.ai/music-api")
+    print("Use --music-action ACTION --input-json input.json for model-specific parameters.")
+    print("For local files use --source FILE; for arbitrary fields use @file:PATH in JSON.")
+
+
+def upload_music_audio(path_text: str, key: str) -> str:
+    """Validate a local music/voice input and upload it using KIE File Upload API."""
+    path = Path(path_text).expanduser()
+    if not path.is_file():
+        raise KieError(f"File audio untuk upload tidak ditemukan: {path_text}")
+    if path.suffix.lower() not in MUSIC_AUDIO_EXTENSIONS:
+        raise KieError(
+            f"Format audio tidak didukung: {path.name}. Format yang diterima: "
+            + ", ".join(sorted(MUSIC_AUDIO_EXTENSIONS))
+        )
+    size = path.stat().st_size
+    if size <= 0:
+        raise KieError(f"File audio kosong: {path}")
+    if size > MUSIC_AUDIO_MAX_BYTES:
+        raise KieError(
+            f"File audio {size / (1024 * 1024):.1f} MiB melebihi batas upload audio "
+            f"lokal script sebesar {MUSIC_AUDIO_MAX_BYTES / (1024 * 1024):.0f} MiB."
+        )
+    return upload_file(str(path), key)
+
+
+def build_music_input(
+    action: str,
+    input_json: str = "",
+    prompt: str = "",
+    source_files: list[str] | None = None,
+    source_field: str = "",
+    key: str = "",
+    music_model: str = "V6",
+) -> tuple[str, dict[str, Any]]:
+    """Build Music API input, upload local source files and preserve JSON overrides."""
+    action_key, model_id = resolve_music_action(action)
+    input_data: dict[str, Any]
+    if input_json:
+        input_data = read_json_arg(input_json)
+    else:
+        input_data = {}
+
+    # Apply safe defaults even when the caller supplies a partial JSON object.
+    # Explicit values in input_json always take precedence.
+    if action_key == "generate":
+        input_data.setdefault("custom_mode", False)
+        input_data.setdefault("instrumental", False)
+        input_data.setdefault("model", music_model)
+    elif action_key in {"sounds", "upload-and-cover-audio", "upload-and-extend-audio", "add-vocals", "add-instrumental", "mashup"}:
+        input_data.setdefault("model", music_model)
+    elif action_key == "speech":
+        input_data.setdefault("customMode", False)
+
+    if prompt:
+        if action_key == "boost-music-style":
+            prompt_field = "content"
+        elif action_key == "speech" and input_data.get("customMode") is True:
+            prompt_field = "script"
+        elif action_key == "generate" and input_data.get("custom_mode") is True:
+            prompt_field = "lyrics"
+        else:
+            prompt_field = "prompt"
+        input_data[prompt_field] = prompt
+
+    # Make the simple CLI --prompt path satisfy Generate Music's required
+    # content fields while retaining prompt for automatic lyric guidance.
+    if action_key == "generate":
+        has_content = any(input_data.get(k) for k in ("style", "lyrics", "negative_tags", "image_urls", "video_urls", "audio_urls", "midi_urls"))
+        if not has_content and input_data.get("prompt"):
+            if input_data.get("custom_mode") is True:
+                input_data["lyrics"] = input_data["prompt"]
+                has_content = True
+            else:
+                input_data["style"] = input_data["prompt"]
+                has_content = True
+        if input_data.get("custom_mode") is True:
+            if not input_data.get("title"):
+                raise KieError("Music generate custom_mode=true membutuhkan 'title'. Tambahkan title di --input-json.")
+            if not any(input_data.get(k) for k in ("style", "lyrics", "negative_tags")):
+                raise KieError("Music generate custom_mode=true membutuhkan salah satu field style, lyrics, atau negative_tags.")
+        elif not has_content:
+            raise KieError("Music generate custom_mode=false membutuhkan style/lyrics atau reference URL (image_urls, video_urls, audio_urls, midi_urls). Gunakan --prompt atau --input-json.")
+
+    paths = source_files or []
+    if paths:
+        default_field = MUSIC_SOURCE_FIELDS.get(action_key, "")
+        field = source_field or default_field
+        if not field:
+            raise KieError(
+                f"--source belum punya pemetaan otomatis untuk action '{action_key}'. "
+                "Tentukan --source-field (mis. audio_urls, image_urls, video_urls, midi_urls) "
+                "atau gunakan @file:PATH di --input-json."
+            )
+        uploaded: list[str] = []
+        for local_path in paths:
+            if field in {"upload_url", "upload_url_list", "voice_url", "verify_url", "audio_url"}:
+                uploaded.append(upload_music_audio(local_path, key))
+            else:
+                uploaded.append(upload_file(local_path, key))
+        current = input_data.get(field)
+        if field in MUSIC_LIST_FIELDS or field == "upload_url_list":
+            if current is None:
+                input_data[field] = uploaded
+            elif isinstance(current, list):
+                input_data[field] = current + uploaded
+            else:
+                raise KieError(f"Field '{field}' pada --input-json harus berupa array/list.")
+        else:
+            if len(uploaded) != 1:
+                raise KieError(f"Field '{field}' menerima satu file; jumlah --source yang diberikan: {len(uploaded)}.")
+            if current not in (None, ""):
+                raise KieError(
+                    f"Field '{field}' sudah diisi di --input-json. Hapus field tersebut atau jangan gunakan --source."
+                )
+            input_data[field] = uploaded[0]
+
+    # Resolve any additional @file:C:\\path or @file:/path placeholders in any field.
+    input_data = resolve_file_placeholders(input_data, key, {})
+    return model_id, input_data
+
+
+def _find_nested_key(value: Any, wanted: str) -> Any:
+    wanted_norm = re.sub(r"[^a-z0-9]", "", wanted.lower())
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if re.sub(r"[^a-z0-9]", "", str(key).lower()) == wanted_norm:
+                return item
+        for item in value.values():
+            found = _find_nested_key(item, wanted)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _find_nested_key(item, wanted)
+            if found is not None:
+                return found
+    return None
+
+
+def _post_music_task_direct(key: str, model: str, input_data: dict[str, Any], callback_url: str | None) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "input": input_data}
+    if callback_url:
+        body["callBackUrl"] = callback_url
+    response = requests.post(
+        CREATE_URL,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=body,
+        timeout=(30, 120),
+    )
+    return json_response(response, f"Music API {model}")
+
+
+def poll_validation_phrase(key: str, task_id: str, timeout_seconds: int, initial_interval: float) -> dict[str, Any]:
+    """Stop once verify_phrase_text appears; validation tasks wait for user recording."""
+    started = time.monotonic()
+    interval = max(1.0, initial_interval)
+    last_state = ""
+    while True:
+        elapsed = time.monotonic() - started
+        if elapsed > timeout_seconds:
+            raise KieError(
+                f"Timeout menunggu validation phrase untuk task {task_id}; state terakhir={last_state or 'unknown'}. "
+                "Gunakan callBackUrl atau periksa task lagi nanti."
+            )
+        response = requests.get(
+            STATUS_URL,
+            headers={"Authorization": f"Bearer {key}"},
+            params={"taskId": task_id},
+            timeout=(30, 90),
+        )
+        payload = json_response(response, "recordInfo (validation phrase)")
+        data = payload.get("data") or {}
+        state = str(data.get("state") or "").lower()
+        last_state = state
+        result = parse_result_json(data)
+        phrase = _find_nested_key(result, "verify_phrase_text")
+        if phrase:
+            return data
+        if state == "success":
+            return data
+        if state == "fail":
+            raise KieError(
+                f"Validation phrase gagal. taskId={task_id}; failCode={data.get('failCode')}; "
+                f"failMsg={data.get('failMsg')}"
+            )
+        log(f"  validation phrase state={state or 'waiting'}; elapsed={elapsed:.0f}s")
+        time.sleep(interval)
+        interval = min(interval * 1.35, 15.0)
+
+
+def poll_recovery_audio(key: str, task_id: str, timeout_seconds: int = 600, initial_interval: float = 2.0) -> dict[str, Any]:
+    """Poll KIE's dedicated recovery endpoint (201=pending, 200=ready, 500=failed)."""
+    url = f"{API_BASE}/api/v1/suno/recovery/record-info"
+    started = time.monotonic()
+    interval = max(2.0, initial_interval)
+    while True:
+        elapsed = time.monotonic() - started
+        if elapsed > timeout_seconds:
+            raise KieError(f"Timeout menunggu recovery audio untuk task {task_id}.")
+        response = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            params={"task_id": task_id},
+            timeout=(20, 90),
+        )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            sample = (response.text or "")[:500]
+            raise KieError(f"Recovery Audio returned non-JSON HTTP {response.status_code}: {sample}") from exc
+        if response.status_code >= 400:
+            raise KieError(f"Recovery Audio HTTP {response.status_code}: {payload}")
+        try:
+            code = int(payload.get("code")) if isinstance(payload, dict) and payload.get("code") is not None else None
+        except (TypeError, ValueError):
+            code = None
+        if code == 200:
+            return payload
+        if code == 500:
+            message = payload.get("msg") if isinstance(payload, dict) else payload
+            raise KieError(f"KIE gagal memulihkan semua audio untuk task {task_id}: {message}")
+        if code not in (201, None):
+            message = payload.get("msg") if isinstance(payload, dict) else payload
+            raise KieError(f"Recovery Audio gagal [code={code}]: {message}")
+        log(f"  recovery audio masih berjalan; elapsed={elapsed:.0f}s")
+        time.sleep(interval)
+        interval = min(interval * 1.25, 10.0)
+
+
+def fetch_midi_record_info(key: str, task_id: str, timeout: int = 60) -> dict[str, Any]:
+    """Fetch MIDI note payload from the dedicated KIE MIDI record-info endpoint."""
+    url = f"{API_BASE}/api/v1/midi/record-info"
+    response = requests.get(
+        url,
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        params={"taskId": task_id},
+        timeout=(20, timeout),
+    )
+    return json_response(response, "MIDI record-info")
+
+
+def run_music_task(
+    key: str,
+    action: str,
+    model: str,
+    input_data: dict[str, Any],
+    out: str = "results/",
+    no_download: bool = False,
+    timeout: int = 3600,
+    poll_interval: float = 3.0,
+    callback_url: str | None = None,
+) -> str:
+    """Run a Music API action, handling synchronous music utilities specially."""
+    action_key, _ = resolve_music_action(action)
+    resolved = resolve_file_placeholders(input_data, key, {})
+    if action_key == "generate-midi-from-audio" and not callback_url:
+        raise KieError("KIE mendokumentasikan callBackUrl sebagai parameter wajib untuk generate-midi-from-audio. Sediakan --callback-url / callback_url MCP.")
+
+    if action_key in MUSIC_SYNC_ACTIONS:
+        payload = _post_music_task_direct(key, model, resolved, callback_url)
+        # KIE documents these two actions as synchronous: no taskId/poll cycle.
+        return "========== KIE MUSIC API RESPONSE (SYNC) ==========\n" + json.dumps(payload, ensure_ascii=False, indent=2)
+
+    if action_key == "boost-music-style":
+        # This utility may return a direct structured result rather than a media URL.
+        payload = _post_music_task_direct(key, model, resolved, callback_url)
+        data = payload.get("data") or {}
+        if not (isinstance(data, dict) and data.get("taskId")):
+            return "========== KIE MUSIC STYLE BOOST RESPONSE ==========\n" + json.dumps(payload, ensure_ascii=False, indent=2)
+        task_id = str(data["taskId"])
+    else:
+        task_id = create_task(key, model, resolved, callback_url)
+
+    log(f"taskId: {task_id}")
+    if action_key == "recovery-audio":
+        recovery_payload = poll_recovery_audio(key, task_id, max(1, timeout), poll_interval)
+        recovery_data = recovery_payload.get("data")
+        urls = collect_result_urls(recovery_data)
+        lines = [
+            "========== KIE MUSIC AUDIO RECOVERY ==========",
+            f"recovery taskId: {task_id}",
+            "Recovered data:",
+            json.dumps(recovery_data, ensure_ascii=False, indent=2),
+        ]
+        if no_download:
+            lines.append("Result URLs:")
+            lines.extend(urls)
+        elif urls:
+            saved = download_results(urls, task_id, out)
+            lines.append(f"File tersimpan: {len(saved)}")
+            lines.extend(saved)
+            lines.append("Result URLs:")
+            lines.extend(urls)
+        else:
+            lines.append("Tidak menemukan URL audio otomatis pada hasil recovery.")
+        return "\n".join(lines)
+    if action_key == "validation-phrase":
+        data = poll_validation_phrase(key, task_id, max(1, timeout), poll_interval)
+        result = parse_result_json(data)
+        phrase = _find_nested_key(result, "verify_phrase_text")
+        lines = [
+            "========== KIE MUSIC VALIDATION PHRASE ==========",
+            f"taskId (voice ID): {task_id}",
+            f"state: {data.get('state', 'unknown')}",
+            f"verify_phrase_text: {phrase if phrase is not None else '(belum muncul; cek callback/recordInfo nanti)'}",
+            "Result JSON:",
+            json.dumps(result, ensure_ascii=False, indent=2) if not isinstance(result, str) else result,
+        ]
+        return "\n".join(lines)
+
+    data = poll_task(key, task_id, max(1, timeout), poll_interval)
+    result = parse_result_json(data)
+    lines = [
+        "========== KIE MUSIC TASK SELESAI ==========",
+        f"taskId: {task_id}",
+        f"action: {action_key}",
+        f"model: {data.get('model', model)}",
+        f"costTime: {data.get('costTime', '?')}s",
+        f"creditsConsumed: {data.get('creditsConsumed', '?')}",
+    ]
+
+    urls = collect_result_urls(result)
+    if no_download:
+        lines.append("Result JSON:")
+        lines.append(json.dumps(result, ensure_ascii=False, indent=2) if not isinstance(result, str) else result)
+        if urls:
+            lines.append("Result URLs:")
+            lines.extend(urls)
+    elif urls:
+        saved = download_results(urls, task_id, out)
+        lines.append(f"File tersimpan: {len(saved)}")
+        lines.extend(saved)
+        lines.append("Result URLs:")
+        lines.extend(urls)
+    else:
+        lines.append("Tidak menemukan result URL otomatis. resultJson mentah:")
+        lines.append(json.dumps(result, ensure_ascii=False, indent=2) if not isinstance(result, str) else result)
+
+    if action_key == "generate-midi-from-audio":
+        try:
+            midi_info = fetch_midi_record_info(key, task_id)
+            lines.append("MIDI record-info (note data):")
+            lines.append(json.dumps(midi_info, ensure_ascii=False, indent=2))
+        except Exception as exc:
+            lines.append(f"MIDI record-info belum bisa diambil otomatis: {exc}")
+            lines.append("Task ID MIDI tetap tersedia untuk dipanggil ulang pada GET /api/v1/midi/record-info?taskId=...")
+
+    return "\n".join(lines)
+
+
 def resolve_file_placeholders(value: Any, key: str, cache: dict[str, str]) -> Any:
     """Recursively upload strings written as @file:<local path>."""
     if isinstance(value, str) and value.startswith("@file:"):
@@ -2302,6 +2738,65 @@ def run_mcp_server() -> None:
         return image_generation_guidance(model)
 
     @mcp.tool()
+    def kie_list_music_actions() -> str:
+        """List documented KIE Music API actions, model IDs, indicative prices, and docs URLs."""
+        rows = ["KIE Music API actions:"]
+        for action, item in MUSIC_API_ACTIONS.items():
+            rows.append(f"- {action} | {item['model']} | {item['price']} | {item['description']} | {item['docs']}")
+        rows.append("Local audio can be uploaded automatically with kie_music_task; file upload is free and temporary URLs expire after 24 hours.")
+        return "\n".join(rows)
+
+    @mcp.tool()
+    def kie_upload_file(file_path: str) -> str:
+        """Upload a local file to KIE File Upload API and return its temporary download URL."""
+        key = os.environ.get("KIE_API_KEY", "").strip()
+        if not key:
+            return "ERROR: KIE_API_KEY environment variable is not set."
+        try:
+            return upload_file(file_path, key)
+        except Exception as exc:
+            return f"ERROR KIE file upload: {exc}"
+
+    @mcp.tool()
+    def kie_music_task(
+        action: str,
+        input_json: str = "",
+        prompt: str = "",
+        source_files_json: str = "[]",
+        source_field: str = "",
+        music_model: str = "V6",
+        output_dir: str = "results/",
+        no_download: bool = False,
+        timeout_seconds: int = 3600,
+        poll_interval: float = 3.0,
+        callback_url: str = "",
+    ) -> str:
+        """Run a KIE Music API action. Use action alias from kie_list_music_actions. input_json holds the exact model-specific input object. source_files_json is an optional JSON array of local paths; known audio fields are mapped/uploaded automatically. Use source_field for generate reference mode (e.g. audio_urls, image_urls, video_urls, midi_urls)."""
+        key = os.environ.get("KIE_API_KEY", "").strip()
+        if not key:
+            return "ERROR: KIE_API_KEY environment variable is not set."
+        try:
+            try:
+                source_files = json.loads(source_files_json or "[]")
+            except json.JSONDecodeError as exc:
+                raise KieError(f"source_files_json harus berupa JSON array valid: {exc}") from exc
+            if not isinstance(source_files, list) or not all(isinstance(x, str) for x in source_files):
+                raise KieError("source_files_json harus berupa array string path lokal.")
+            model_id, input_data = build_music_input(
+                action=action, input_json=input_json, prompt=prompt,
+                source_files=source_files, source_field=source_field,
+                key=key, music_model=music_model,
+            )
+            return run_music_task(
+                key=key, action=action, model=model_id, input_data=input_data,
+                out=output_dir, no_download=no_download,
+                timeout=timeout_seconds, poll_interval=poll_interval,
+                callback_url=callback_url or None,
+            )
+        except Exception as exc:
+            return f"ERROR KIE Music API: {exc}"
+
+    @mcp.tool()
     def kie_list_chat_models() -> str:
         """List the built-in KIE chat models with protocol and indicative USD token prices."""
         rows = ["KIE LLM models (USD per 1M tokens; input / output):"]
@@ -2492,6 +2987,10 @@ def make_parser() -> argparse.ArgumentParser:
         epilog=(
             "MODE MEDIA (default):\n"
             "  python kie.py --list-image-models\n"
+            "  python kie.py --list-music-actions\n"
+            "  python kie.py --music-action generate --prompt \"Indonesian pop song about Semarang\"\n"
+            "  python kie.py --music-action upload-and-cover-audio --source demo.mp3 --input-json cover.json\n"
+            "  python kie.py --upload-file demo.mp3\n"
             '  python kie.py --model zimage --prompt "studio product photo"\n'
             '  python kie.py --model seedream55 --prompt "studio product photo" --aspect 16:9 --resolution 2K\n'
             '  python kie.py --model nano-banana-3 --prompt "product photo" --input-json options.json\n'
@@ -2534,6 +3033,10 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-presets", action="store_true", help="lihat preset image/video bawaan")
     parser.add_argument("--show-examples", action="store_true", help="tampilkan contoh JSON input media")
     parser.add_argument("--list-image-models", action="store_true", help="list model text-to-image, alias, API ID, dan harga awal")
+    parser.add_argument("--list-music-actions", action="store_true", help="list seluruh aksi/model Music API KIE dan harga indikatif")
+    parser.add_argument("--music-action", metavar="ACTION", help="jalankan KIE Music API action/alias atau model ID ai-music-api/<name>")
+    parser.add_argument("--music-model", default="V6", help="versi model musik pada input, mis. V6, V6_MINI, V6_WILD, V6_1 (default V6)")
+    parser.add_argument("--upload-file", metavar="FILE", help="upload file lokal ke KIE File Upload API saja, cetak URL lalu keluar")
     parser.add_argument("--live-models", "--list-live-models", action="store_true", help="ambil katalog model KIE live dari /api/v1/models; API key opsional")
     parser.add_argument("--task", default="", help="filter katalog live berdasarkan task/kategori, mis. image, video, audio")
     parser.add_argument("--provider", default="", help="filter katalog live berdasarkan provider")
@@ -2658,6 +3161,17 @@ def main() -> int:
     if args.list_image_models:
         print_image_models()
         return 0
+    if args.list_music_actions:
+        print_music_actions()
+        return 0
+    if args.upload_file:
+        try:
+            key = api_key(args)
+            print(upload_file(args.upload_file, key))
+            return 0
+        except (KieError, requests.RequestException, OSError) as exc:
+            print(f"\nERROR KIE upload: {exc}", file=sys.stderr)
+            return 1
     if args.show_examples:
         print_examples()
         return 0
@@ -2678,6 +3192,43 @@ def main() -> int:
 
     try:
         key = api_key(args)
+        if args.music_action:
+            if args.mode != "media":
+                raise KieError("--music-action hanya tersedia pada --mode media/default.")
+            if args.model or args.preset:
+                raise KieError("Gunakan --music-action tanpa --model/--preset media.")
+            model_id, music_input = build_music_input(
+                action=args.music_action,
+                input_json=args.input_json or "",
+                prompt=args.prompt or "",
+                source_files=args.source or [],
+                source_field=args.source_field or "",
+                key=key,
+                music_model=args.music_model,
+            )
+            if not isinstance(music_input, dict):
+                raise KieError("Input Music API harus berupa JSON object.")
+            log("\n========== KIE MUSIC API TASK ==========")
+            log(f"Action: {args.music_action}")
+            log(f"Model : {model_id}")
+            log(f"Output: {args.out}")
+            if args.print_input:
+                log("Input JSON:")
+                print(json.dumps(music_input, ensure_ascii=False, indent=2))
+            output = run_music_task(
+                key=key,
+                action=args.music_action,
+                model=model_id,
+                input_data=music_input,
+                out=args.out,
+                no_download=args.no_download,
+                timeout=args.timeout,
+                poll_interval=args.poll_interval,
+                callback_url=args.callback_url,
+            )
+            print(output)
+            return 0
+
         if args.mode == "chat":
             if not args.model:
                 parser.error("mode chat membutuhkan --model MODEL_ID")

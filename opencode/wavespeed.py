@@ -16,6 +16,11 @@ API KEY (Windows PowerShell):
 CATALOG / SEARCH / PRICING:
     python wavespeed.py --list-image-models
     python wavespeed.py --list-video-models
+    python wavespeed.py --list-image-to-video
+    python wavespeed.py --list-image-to-video --effective-prices --export-prices wavespeed-i2v-prices.csv
+    python wavespeed.py --list-all-models --export-prices wavespeed-all-prices.csv
+    python wavespeed.py --list-video-upscalers
+    python wavespeed.py --show-video-upscaler-prices
     python wavespeed.py --list-image-models --effective-prices
     python wavespeed.py --search-model nano-banana
     python wavespeed.py --search-model seedream --search-type image-to-image
@@ -36,6 +41,14 @@ IMAGE-TO-IMAGE:
     python wavespeed.py --model openai/gpt-image-2.5-flare/edit --prompt "remove the object on the left" --source photo.png --input-json edit.json
     # Multiple reference images are accepted when the model schema allows them:
     python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt "combine these references" --source a.jpg b.jpg
+
+VIDEO UPSCALING:
+    python wavespeed.py --show-video-upscaler-prices
+    python wavespeed.py --list-video-upscalers
+    python wavespeed.py --list-video-upscalers --effective-prices
+    python wavespeed.py --model wavespeed-ai/video-upscaler --video source.mp4
+    # For model-specific options, inspect the live schema first:
+    python wavespeed.py --model-schema wavespeed-ai/video-upscaler
 
 VIDEO EDITING / CHARACTER & OBJECT SWAP:
     python wavespeed.py --list-video-editing-models
@@ -73,12 +86,17 @@ MCP:
 
 Notes:
 - Model catalog and prices are fetched from WaveSpeedAI when you run discovery commands.
-- Search, availability checks, and schema inspection use the live model catalog.
+- Search, availability checks, schema inspection, and I2V enumeration use the live model catalog.
+- `--list-image-to-video` enumerates every I2V endpoint returned by the authenticated `/models` API; the public website may list endpoints not enabled for a particular account.
 - The pricing API returns the base price and account discount; an input object requests a parameter-specific estimate.
 - Base price is not always the final charge; dynamic inputs can affect the price.
 - Local images, videos, audio, masks, and other schema file fields are uploaded using WaveSpeedAI's direct-upload API.
 - Use --upload FIELD=PATH for audio references, masks, and additional media fields; repeat for array fields.
-- Use --list-video-editing-models to compare the 25 curated endpoints with the live account-visible catalog.
+- Use --list-image-to-video to list every account-visible I2V endpoint from the live /models catalog.
+- I2V accepts --source for the starting image and --last-image for optional end-frame guidance when the model schema supports it.
+- Use --list-video-editing-models to compare curated editing endpoints with the live account-visible catalog.
+- Use --show-video-upscaler-prices for the public 15-model price snapshot, or --list-video-upscalers to verify availability against your API key.
+- Video-upscaler prices below are starting-price snapshots; per-input quotes and current account discounts should be checked with --check-price or --effective-prices.
 """
 
 from __future__ import annotations
@@ -146,6 +164,32 @@ VIDEO_EDITING_CATALOG: list[dict[str, str]] = [
     {"group": "post", "name": "AI Video Translator", "model_id": "wavespeed-ai/ai-video-editor/video-translator", "url": "https://wavespeed.ai/models/wavespeed-ai/ai-video-editor/video-translator"},
 ]
 VIDEO_EDITING_MODEL_IDS = {item["model_id"] for item in VIDEO_EDITING_CATALOG}
+
+# Public WaveSpeed Video Upscaler Collection snapshot checked 2026-12-28.
+# collection_from_price is the "From $.../s" price shown on the collection page.
+# playground_base_price is the base price shown on each individual model page's
+# Generate control on the same date. They can differ because model parameters,
+# resolution, output options, or pricing-page presentation vary; neither value
+# replaces a request-specific quote from POST /api/v3/model/price.
+VIDEO_UPSCALER_PRICE_SNAPSHOT_DATE = "2026-12-28"
+VIDEO_UPSCALER_CATALOG: list[dict[str, Any]] = [
+    {"name": "Video Upscaler Pro", "model_id": "wavespeed-ai/video-upscaler-pro", "url": "https://wavespeed.ai/models/wavespeed-ai/video-upscaler-pro", "collection_from_price": 0.02, "playground_base_price": 0.04, "note": "Motion-aware; detail reconstruction and temporal consistency. Collection price differs from page base."},
+    {"name": "Video Upscaler (Standard)", "model_id": "wavespeed-ai/video-upscaler", "url": "https://wavespeed.ai/models/wavespeed-ai/video-upscaler", "collection_from_price": 0.005, "playground_base_price": 0.005, "note": "Budget 720p/1080p/2K/4K upscaler."},
+    {"name": "Ultimate Video Upscaler", "model_id": "wavespeed-ai/ultimate-video-upscaler", "url": "https://wavespeed.ai/models/wavespeed-ai/ultimate-video-upscaler", "collection_from_price": 0.02, "playground_base_price": 0.04, "note": "Premium 4K and frame-to-frame consistency; collection price differs from page base."},
+    {"name": "SeedVR2 Video", "model_id": "wavespeed-ai/seedvr2/video", "url": "https://wavespeed.ai/models/wavespeed-ai/seedvr2/video", "collection_from_price": 0.02, "playground_base_price": 0.04, "note": "High-fidelity 4K and motion consistency; collection price differs from page base."},
+    {"name": "ByteDance Video Upscaler", "model_id": "bytedance/video-upscaler", "url": "https://wavespeed.ai/models/bytedance/video-upscaler", "collection_from_price": 0.015, "playground_base_price": 0.015, "note": "ByteDance super-resolution; up to 4K."},
+    {"name": "Bria FIBO Video Upscaler", "model_id": "bria/fibo/video-upscaler", "url": "https://wavespeed.ai/models/bria/fibo/video-upscaler", "collection_from_price": 0.06, "playground_base_price": 0.06, "note": "2x/4x upscaling, up to 8K; container/codec options."},
+    {"name": "Crystal Video Upscaler", "model_id": "clarity-ai/crystal-video-upscaler", "url": "https://wavespeed.ai/models/clarity-ai/crystal-video-upscaler", "collection_from_price": 0.10, "playground_base_price": 0.10, "note": "Target-megapixel control for resolution/detail enhancement."},
+    {"name": "Topaz Video Upscale", "model_id": "topaz/video/upscale", "url": "https://wavespeed.ai/models/topaz/video/upscale", "collection_from_price": 0.0057, "playground_base_price": 0.10, "note": "Topaz Proteus, Artemis, Gaia, Theia, Iris and Dione; large collection/page price difference."},
+    {"name": "Topaz Video Upscale Generative", "model_id": "topaz/video/upscale-generative", "url": "https://wavespeed.ai/models/topaz/video/upscale-generative", "collection_from_price": 0.0577, "playground_base_price": 0.10, "note": "Starlight generative detail reconstruction; collection price differs from page base."},
+    {"name": "Topaz Video Upscale Creative", "model_id": "topaz/video/upscale-creative", "url": "https://wavespeed.ai/models/topaz/video/upscale-creative", "collection_from_price": 0.30, "playground_base_price": 0.10, "note": "Prompt-guided generative upscale and creativity controls; collection price differs from page base."},
+    {"name": "FlashVSR", "model_id": "wavespeed-ai/flashvsr", "url": "https://wavespeed.ai/models/wavespeed-ai/flashvsr", "collection_from_price": 0.012, "playground_base_price": 0.018, "note": "Fast super-resolution for low-resolution or blurry footage; price differs by page view."},
+    {"name": "Pruna P-Video Upscale", "model_id": "pruna-ai/p-video/upscale", "url": "https://wavespeed.ai/models/pruna-ai/p-video/upscale", "collection_from_price": 0.0035, "playground_base_price": 0.01, "note": "Turbo/standard modes, FPS and target-resolution options; page base shown at $0.01/s."},
+    {"name": "Kandinsky Video SR 2.0", "model_id": "wavespeed-ai/kandinsky/video-sr-2.0", "url": "https://wavespeed.ai/models/wavespeed-ai/kandinsky/video-sr-2.0", "collection_from_price": 0.02, "playground_base_price": 0.04, "note": "720p/1080p/2K/4K; preserves audio when available; price differs by page view."},
+    {"name": "FLUX 3 Video Upscale", "model_id": "black-forest-labs/flux-3/video-upscale", "url": "https://wavespeed.ai/models/black-forest-labs/flux-3/video-upscale", "collection_from_price": 0.59, "playground_base_price": 0.83, "note": "Prompt-guided creative upscale with scale-factor and creativity controls."},
+    {"name": "Runway Upscale V1", "model_id": "runwayml/upscale-v1", "url": "https://wavespeed.ai/models/runwayml/upscale-v1", "collection_from_price": 0.022, "playground_base_price": 0.022, "note": "4K video upscale; page states $0.11 per 5 seconds."},
+]
+VIDEO_UPSCALER_MODEL_IDS = {item["model_id"] for item in VIDEO_UPSCALER_CATALOG}
 
 # Curated price snapshot based on WaveSpeed's live AI-agent page, checked
 # 2026-12-20 (UTC). This is a convenience sample, not the complete catalog.
@@ -251,15 +295,46 @@ def fetch_models(key: str) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+def is_image_to_video_model(model: dict[str, Any]) -> bool:
+    """Identify I2V endpoints using live type metadata, endpoint ID and description."""
+    kind = model_type(model).replace("_", "-").replace(" ", "-")
+    if kind in {"image-to-video", "image2video", "i2v"} or "image-to-video" in kind:
+        return True
+    searchable = " ".join(
+        str(model.get(field) or "")
+        for field in ("model_id", "name", "display_name", "title", "description", "type")
+    ).lower()
+    # Explicit I2V endpoint naming is reliable; avoid treating generic video editing
+    # models as I2V merely because their schema has an image reference field.
+    return bool(
+        re.search(r"image[\s_-]*to[\s_-]*video", searchable)
+        or re.search(r"(?:^|[/\s_-])i2v(?:$|[/\s_-])", searchable)
+    )
+
+
+def is_video_model(model: dict[str, Any]) -> bool:
+    """Return True for video generation, editing, I2V, and video utility models."""
+    kind = model_type(model)
+    return "video" in kind or is_image_to_video_model(model) or (
+        str(model.get("model_id") or "") in VIDEO_EDITING_MODEL_IDS
+        or str(model.get("model_id") or "") in VIDEO_UPSCALER_MODEL_IDS
+    )
+
+
 def filter_catalog_models(models: list[dict[str, Any]], category: str = "all") -> list[dict[str, Any]]:
-    """Filter the live catalog by exact model type; 'all' keeps every type."""
+    """Filter the live catalog by model family or exact model type."""
     selected = (category or "all").strip().lower()
     if selected == "all":
         return list(models)
     if selected in {"video", "video-editing", "video-edit"}:
+        return [m for m in models if is_video_model(m)]
+    if selected in {"image-to-video", "image2video", "i2v"}:
+        return [m for m in models if is_image_to_video_model(m)]
+    if selected in {"text-to-video", "t2v"}:
         return [
             m for m in models
-            if "video" in model_type(m) or str(m.get("model_id") or "") in VIDEO_EDITING_MODEL_IDS
+            if model_type(m) == "text-to-video"
+            or re.search(r"text[\s_-]*to[\s_-]*video", " ".join(str(m.get(k) or "") for k in ("model_id", "name", "display_name", "title", "description")).lower())
         ]
     return [m for m in models if model_type(m) == selected]
 
@@ -408,11 +483,14 @@ def list_models(
     max_workers: int = 4,
 ) -> list[dict[str, Any]]:
     models = fetch_models(key)
-    if category in {"video", "video-editing", "video-edit"}:
+    if category in {"video", "video-editing", "video-edit", "image-to-video", "image2video", "i2v", "text-to-video", "t2v"}:
         models = filter_catalog_models(models, category)
+    elif category == "catalog":
+        models = list(models)
     elif category != "all":
         models = [m for m in models if model_type(m) == category]
     else:
+        # Preserve legacy behavior: --list-image-models defaults to T2I + I2I.
         models = [m for m in models if model_type(m) in IMAGE_TYPES]
 
     # Do not assume every model's base_price reflects account discounts.
@@ -472,6 +550,73 @@ def print_model_catalog(models: list[dict[str, Any]], effective_prices: bool = F
     print("Gunakan --estimate-price dengan input aktual untuk meminta kalkulasi parameter-spesifik.")
 
 
+def _enum_values(spec: Any) -> list[Any]:
+    if not isinstance(spec, dict):
+        return []
+    values = spec.get("enum")
+    if isinstance(values, list):
+        return values
+    # Some published schemas express select options with oneOf/anyOf consts.
+    for key in ("oneOf", "anyOf"):
+        options = spec.get(key)
+        if isinstance(options, list):
+            found = [item.get("const") for item in options if isinstance(item, dict) and "const" in item]
+            if found:
+                return found
+    return []
+
+
+def _i2v_schema_hints(model: dict[str, Any]) -> tuple[str, str, str]:
+    properties, _ = get_property_map(model)
+    image_fields = [name for name in properties if re.search(r"image|frame|photo", name, re.I)]
+    last_fields = [name for name in image_fields if re.search(r"last|end|ending", name, re.I)]
+    first_fields = [name for name in image_fields if name not in last_fields]
+    if not first_fields:
+        first_fields = image_fields
+    resolution_values: list[str] = []
+    duration_values: list[str] = []
+    for name, spec in properties.items():
+        lowered = name.lower()
+        if "resolution" in lowered or lowered in {"size", "video_size"}:
+            resolution_values.extend(str(x) for x in _enum_values(spec))
+        if "duration" in lowered or lowered in {"seconds", "length"}:
+            duration_values.extend(str(x) for x in _enum_values(spec))
+    # Keep display concise; schemas with free-form numeric fields still show their name.
+    resolution_hint = ", ".join(dict.fromkeys(resolution_values)) or ("field available" if any("resolution" in x.lower() or x.lower() == "size" for x in properties) else "-")
+    duration_hint = ", ".join(dict.fromkeys(duration_values)) or ("field available" if any("duration" in x.lower() for x in properties) else "-")
+    return ",".join(first_fields) or "-", ",".join(last_fields) or "-", f"{resolution_hint} | {duration_hint}"
+
+
+def print_image_to_video_catalog(models: list[dict[str, Any]], effective_prices: bool = False) -> None:
+    """Print all Image-to-Video endpoints visible to the current API key."""
+    rows = [m for m in models if is_image_to_video_model(m)]
+    rows.sort(key=lambda m: (sort_price(m, effective_prices), model_display_name(m).lower()))
+    checked = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    print(f"\nWaveSpeedAI Image-to-Video API — live catalog checked {checked}")
+    print(f"Total I2V endpoints returned by this API key: {len(rows)}")
+    print("Price column uses the catalog base price, or account discounted price when --effective-prices is set; billing units may differ by endpoint.")
+    print("For exact resolution/duration pricing, use --check-price with a complete --input-json request.")
+    print("-" * 154)
+    print(f"{'NO.':<5}{'PRICE':<14}{'NAME':<31}{'IMAGE FIELD':<25}{'LAST FRAME':<20}{'RESOLUTION | DURATION':<34}MODEL ID")
+    print("-" * 154)
+    for index, model in enumerate(rows, 1):
+        price = model.get("_effective_price") if effective_prices else None
+        if price is None:
+            price = model.get("base_price")
+        first_fields, last_fields, options = _i2v_schema_hints(model)
+        print(
+            f"{index:<5}{fmt_usd(price):<14}{model_display_name(model)[:29]:<31}"
+            f"{first_fields[:23]:<25}{last_fields[:18]:<20}{options[:32]:<34}{model.get('model_id', '')}"
+        )
+        if model.get("_price_error"):
+            print(f"     price lookup warning: {model['_price_error']}")
+    if not rows:
+        print("Tidak ada endpoint Image-to-Video yang terdeteksi pada katalog API key ini.")
+    print("\nGenerate: --model MODEL_ID --source first-frame.jpg --prompt 'motion prompt'")
+    print("Last frame: tambah --last-image end-frame.jpg bila schema model mendukung field last_image/end_image.")
+    print("Harga final ditentukan oleh parameter yang dikirim dan kalkulasi WaveSpeed saat submit.")
+
+
 def print_video_editing_catalog(models: list[dict[str, Any]]) -> None:
     """Show the 25 curated video-editing endpoints and whether /models returns each."""
     by_id = {str(m.get("model_id") or ""): m for m in models}
@@ -494,10 +639,54 @@ def print_video_editing_catalog(models: list[dict[str, Any]]) -> None:
     print(f"\nTotal curated endpoints: {len(VIDEO_EDITING_CATALOG)}")
 
 
+def print_video_upscaler_catalog(
+    models: list[dict[str, Any]] | None = None,
+    effective_prices: bool = False,
+    api_key: str | None = None,
+) -> None:
+    """Print the dated public price snapshot and optionally compare live account catalog prices."""
+    by_id = {str(m.get("model_id") or ""): m for m in (models or [])}
+    print(f"\nWaveSpeedAI Video Upscaler Collection — price snapshot {VIDEO_UPSCALER_PRICE_SNAPSHOT_DATE}")
+    print("Prices in USD per input-video second. 'From' = collection page; 'Page base' = individual model page Generate price.")
+    print("Final price can vary by input parameters; use --check-price with the actual request for a quote.")
+    print("-" * 150)
+    print(f"{'STATUS':<15}{'FROM/S':<12}{'PAGE BASE/S':<14}{'API BASE':<13}{'ACCOUNT':<13}{'MODEL':<36}MODEL ID")
+    print("-" * 150)
+    for item in sorted(VIDEO_UPSCALER_CATALOG, key=lambda row: (row["collection_from_price"], row["name"].lower())):
+        model = by_id.get(item["model_id"])
+        status = "SNAPSHOT ONLY" if models is None else ("FOUND" if model else "NOT IN CATALOG")
+        api_base = fmt_usd(model.get("base_price")) if model and model.get("base_price") is not None else "-"
+        account_price = "-"
+        price_note = ""
+        if effective_prices and model:
+            try:
+                data = fetch_base_or_effective_price(api_key or get_api_key(), item["model_id"])
+                if data.get("discounted_price") is not None:
+                    account_price = fmt_usd(data.get("discounted_price"))
+                elif data.get("price") is not None:
+                    account_price = fmt_usd(data.get("price"))
+            except Exception as exc:
+                price_note = f" | account-price lookup failed: {exc}"
+        print(
+            f"{status:<15}{fmt_usd(item['collection_from_price']):<12}"
+            f"{fmt_usd(item['playground_base_price']):<14}{api_base:<13}{account_price:<13}"
+            f"{item['name'][:34]:<36}{item['model_id']}"
+        )
+        if item.get("note"):
+            print(f"{'':15}Note: {item['note']}{price_note}")
+        if models is not None and not model:
+            print(f"{'':15}Model not returned by this API key; public URL: {item['url']}")
+    print("\nNotes:")
+    print("- Starting prices from the collection page and individual-page base prices are both shown because they do not always match.")
+    print("- API BASE is the base_price returned by your account-visible /models catalog when available.")
+    print("- ACCOUNT is shown only when --effective-prices is requested; exact parameter-dependent quotes use --check-price MODEL_ID --input-json request.json.")
+    print("- Sources: https://wavespeed.ai/video-upscaler-api and the individual model pages listed in VIDEO_UPSCALER_CATALOG.")
+
+
 def export_prices_csv(models: list[dict[str, Any]], output: str, effective_prices: bool = False) -> str:
     path = Path(output).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["type", "name", "model_id", "base_price", "effective_price", "currency", "description"]
+    fields = ["type", "name", "model_id", "base_price", "effective_price", "currency", "description", "i2v_detected", "image_fields", "last_frame_fields", "resolution_options", "duration_options"]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -511,6 +700,11 @@ def export_prices_csv(models: list[dict[str, Any]], output: str, effective_price
                 "effective_price": p.get("discounted_price", ""),
                 "currency": p.get("currency", "USD"),
                 "description": m.get("description", ""),
+                "i2v_detected": is_image_to_video_model(m),
+                "image_fields": _i2v_schema_hints(m)[0] if is_image_to_video_model(m) else "",
+                "last_frame_fields": _i2v_schema_hints(m)[1] if is_image_to_video_model(m) else "",
+                "resolution_options": _i2v_schema_hints(m)[2].split(" | ", 1)[0] if is_image_to_video_model(m) else "",
+                "duration_options": _i2v_schema_hints(m)[2].split(" | ", 1)[-1] if is_image_to_video_model(m) else "",
             })
     return str(path.resolve())
 
@@ -596,16 +790,39 @@ def auto_image_input_field(model: dict[str, Any]) -> str:
     properties, required = get_property_map(model)
     field = _preferred_schema_field(
         properties, required,
-        ["images", "image", "reference_images", "reference_image", "face_image", "character_image",
-         "person_image", "image_url", "image_urls", "input_image", "image_input", "init_image",
-         "source_image", "source_images"],
-        ("image", "photo", "face"),
+        ["images", "first_image", "start_image", "first_frame", "start_frame", "image",
+         "reference_images", "reference_image", "face_image", "character_image", "person_image",
+         "image_url", "image_urls", "input_image", "image_input", "init_image", "source_image", "source_images"],
+        ("image", "photo", "face", "first frame", "start frame", "initial frame"),
     )
     if field:
         return field
     raise WaveSpeedError(
         "Tidak bisa mendeteksi field gambar dari schema model. Gunakan --source-field NAMA_FIELD, "
         "--upload NAMA_FIELD=FILE, atau isi URL gambar melalui --input-json."
+    )
+
+
+def auto_last_image_input_field(model: dict[str, Any]) -> str:
+    """Detect an optional end-frame image field from the selected model schema."""
+    properties, _ = get_property_map(model)
+    preferred = [
+        "last_image", "end_image", "last_frame", "end_frame", "ending_image",
+        "last_image_url", "end_image_url", "end_frame_url", "last_frame_url",
+    ]
+    for name in preferred:
+        if name in properties:
+            return name
+    candidates = []
+    for name, spec in properties.items():
+        descriptor = f"{name} {spec.get('description', '') if isinstance(spec, dict) else ''}".lower()
+        if any(term in descriptor for term in ("last frame", "end frame", "ending frame", "last image", "end image")):
+            candidates.append(name)
+    if len(candidates) == 1:
+        return candidates[0]
+    raise WaveSpeedError(
+        "Model ini tidak mengiklankan field last/end frame pada request schema. "
+        "Periksa --model-schema; jangan gunakan --last-image untuk model ini."
     )
 
 
@@ -709,6 +926,8 @@ def build_input(
     num_images: int | None = None,
     video_file: str | list[str] | None = None,
     video_field: str | None = None,
+    last_image_file: str | None = None,
+    last_image_field: str | None = None,
     upload_assignments: list[str] | None = None,
 ) -> dict[str, Any]:
     properties, required = get_property_map(model)
@@ -748,11 +967,16 @@ def build_input(
             raise WaveSpeedError("Model ini tidak menunjukkan parameter jumlah gambar.")
         data[field] = num_images
 
+    uploaded_fields: set[str] = set()
+
     def upload_to_field(field: str, paths: list[str]) -> None:
         if field not in properties:
             raise WaveSpeedError(f"Field upload '{field}' tidak ditemukan pada schema model.")
         if not paths:
             return
+        if field in uploaded_fields:
+            raise WaveSpeedError(f"Field '{field}' diisi lebih dari sekali. Gunakan satu metode upload per field.")
+        uploaded_fields.add(field)
         uploaded = [upload_file(path, key) for path in paths]
         spec = properties.get(field, {})
         field_type = spec.get("type") if isinstance(spec, dict) else None
@@ -778,6 +1002,11 @@ def build_input(
             raise WaveSpeedError("Model text-to-image tidak menerima --source. Gunakan model editing atau --input-json sesuai schema.")
         image_field = source_field or auto_image_input_field(model)
         upload_to_field(image_field, sources)
+
+    # Optional ending frame for image-to-video models that publish a last/end-image field.
+    if last_image_file:
+        end_field = last_image_field or auto_last_image_input_field(model)
+        upload_to_field(end_field, [last_image_file])
 
     # --video accepts one or more local clips. Models such as Auto Clip use an
     # array field `videos`; most video editors use a scalar `video` field.
@@ -942,6 +1171,8 @@ def generate_image(
     source_field: str = "",
     video_file: str | list[str] = "",
     video_field: str = "",
+    last_image_file: str = "",
+    last_image_field: str = "",
     upload_assignments: list[str] | None = None,
     output_dir: str = "results/",
     no_download: bool = False,
@@ -967,7 +1198,7 @@ def generate_image(
         elif len(matches) > 1:
             raise WaveSpeedError(f"Nama model '{model_id}' tidak unik; gunakan model_id lengkap.")
         else:
-            raise WaveSpeedError(f"Model ID tidak ditemukan/tersedia: {model_id}. Jalankan --search-model untuk mencari model atau --list-video-models untuk kategori video.")
+            raise WaveSpeedError(f"Model ID tidak ditemukan/tersedia: {model_id}. Jalankan --search-model, --list-image-to-video, atau --list-video-models untuk mencari endpoint.")
     data = build_input(
         model=model, prompt=prompt or None, input_json=input_json or None,
         source_files=source_files, source_field=source_field or None, key=key,
@@ -975,6 +1206,7 @@ def generate_image(
         output_format=output_format or None, background=background or None,
         seed=seed, num_images=num_images,
         video_file=video_file or None, video_field=video_field or None,
+        last_image_file=last_image_file or None, last_image_field=last_image_field or None,
         upload_assignments=upload_assignments,
     )
     if print_input:
@@ -1012,7 +1244,11 @@ def print_ai_guidance() -> None:
     print("WAVESPEED AI AGENT GUIDANCE — IMAGE + VIDEO")
     print("- Text-to-image: select a model with catalog type 'text-to-image'; provide a prompt.")
     print("- Image-to-image: select a model with catalog type 'image-to-image'; pass --source image(s).")
+    print("- Image-to-video: run --list-image-to-video; pass the start frame with --source and optional end frame with --last-image.")
+    print("- Use --effective-prices to compare account prices; use --check-price MODEL --input-json request.json for a resolution/duration-specific quote.")
     print("- Video editing / character swap: pass the source clip with --video and reference person image(s) with --source.")
+    print("- Video upscaling: choose one of the IDs in VIDEO_UPSCALER_CATALOG and pass the source clip with --video.")
+    print("- Video upscaler prices are parameter-dependent; use --show-video-upscaler-prices for the public snapshot and --check-price for a live input-specific quote.")
     print("- Read each model's live request_schema. Field names, image counts, durations, and options differ by model.")
     print("- Use --input-json for model-specific options such as roles, save_audio, ignore_audio, mode, and audio_mode.")
     print("- Local image/video files are uploaded using WaveSpeedAI direct upload; URLs can be supplied in --input-json.")
@@ -1021,13 +1257,19 @@ def print_ai_guidance() -> None:
 
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="WaveSpeedAI media CLI: image generation/editing, video editing/character swap, live catalog, pricing and MCP.",
+        description="WaveSpeedAI media CLI: image generation/editing, image-to-video, video editing/upscaling, live catalog, pricing and MCP.",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=(
             "EXAMPLES:\n"
             "  python wavespeed.py --list-image-models\n"
             "  python wavespeed.py --list-video-models\n"
+            "  python wavespeed.py --list-image-to-video\n"
+            "  python wavespeed.py --list-image-to-video --effective-prices --export-prices i2v-prices.csv\n"
+            "  python wavespeed.py --list-all-models --export-models all-models.json\n"
             "  python wavespeed.py --list-video-editing-models\n"
+            "  python wavespeed.py --list-video-upscalers\n"
+            "  python wavespeed.py --show-video-upscaler-prices\n"
+            "  python wavespeed.py --list-video-upscalers --effective-prices\n"
             "  python wavespeed.py --list-image-models --effective-prices\n"
             "  python wavespeed.py --search-model nano-banana\n"
             "  python wavespeed.py --check-model bytedance/seedream-v5.5/edit\n"
@@ -1035,6 +1277,8 @@ def make_parser() -> argparse.ArgumentParser:
             "  python wavespeed.py --model-schema bytedance/seedream-v5.5/edit\n"
             "  python wavespeed.py --export-models models.json\n"
             "  python wavespeed.py --model wavespeed-ai/z-image/turbo --prompt \"product photo\"\n"
+            "  python wavespeed.py --model wavespeed-ai/wan-2.2/i2v-480p-ultra-fast --prompt \"Animate naturally\" --source first.jpg --estimate-price\n"
+            "  python wavespeed.py --model alibaba/wan-3.0/image-to-video --prompt \"Camera push-in\" --source first.jpg --last-image last.jpg --input-json '{\"duration\":5,\"resolution\":\"720p\"}'\n"
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt \"re-style this\" --source input.jpg\n"
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --prompt \"combine refs\" --source a.jpg b.jpg\n"
             "  python wavespeed.py --model bytedance/seedream-v5.5/edit --estimate-price --prompt \"retouch\" --source input.jpg\n"
@@ -1046,8 +1290,10 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="WaveSpeed model_id from the model catalog")
     parser.add_argument("--prompt", help="text prompt / edit instruction")
     parser.add_argument("--input-json", help="model-specific JSON file or inline object")
-    parser.add_argument("--source", nargs="+", default=[], metavar="IMAGE", help="local reference image(s): image editing or video character replacement")
-    parser.add_argument("--source-field", help="override reference-image input field detected from model schema")
+    parser.add_argument("--source", "--image", nargs="+", default=[], metavar="IMAGE", help="local starting/reference image(s); for I2V this is the first frame")
+    parser.add_argument("--source-field", help="override starting/reference-image input field detected from model schema")
+    parser.add_argument("--last-image", metavar="IMAGE", help="optional local ending/last frame for I2V models whose live schema supports it")
+    parser.add_argument("--last-image-field", help="override the last/end-frame image field detected from model schema")
     parser.add_argument("--video", nargs="+", default=[], metavar="VIDEO", help="one or more local source video files (supports array fields such as Auto Clip videos[])")
     parser.add_argument("--video-field", help="override source-video input field detected from model schema")
     parser.add_argument("--upload", action="append", default=[], metavar="FIELD=FILE", help="upload a local file to an exact schema field; repeat for arrays/audio/masks, e.g. --upload reference_audios=voice.wav")
@@ -1060,10 +1306,15 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-image-models", action="store_true", help="list all account-visible T2I + I2I models, sorted by price")
     parser.add_argument("--list-text-to-image", action="store_true", help="list only text-to-image models")
     parser.add_argument("--list-image-to-image", action="store_true", help="list only image-to-image models")
-    parser.add_argument("--list-video-models", action="store_true", help="list all account-visible models with video types plus known video-edit IDs")
-    parser.add_argument("--list-video-editing-models", action="store_true", help="show the 25 curated editing/swap/post-production endpoints and live catalog availability")
+    parser.add_argument("--list-video-models", action="store_true", help="list all account-visible models with video types (generation/editing/upscaling)")
+    parser.add_argument("--list-image-to-video", action="store_true", help="list all account-visible Image-to-Video endpoints, schema hints and prices")
+    parser.add_argument("--list-text-to-video", action="store_true", help="list account-visible Text-to-Video endpoints")
+    parser.add_argument("--list-all-models", action="store_true", help="list every model returned by the authenticated /models catalog")
+    parser.add_argument("--list-video-editing-models", action="store_true", help="show curated editing/swap/post-production endpoints and live catalog availability")
+    parser.add_argument("--list-video-upscalers", action="store_true", help="show the 15 curated video upscalers with live catalog availability and price fields")
+    parser.add_argument("--show-video-upscaler-prices", action="store_true", help="show the dated public Video Upscaler Collection price snapshot (no API key required)")
     parser.add_argument("--search-model", metavar="KEYWORD", help="search live model catalog by keyword/name/model_id/description")
-    parser.add_argument("--search-type", default="all", help="model type filter; supports all, video, video-editing, or an exact catalog type")
+    parser.add_argument("--search-type", default="all", help="filter: all, video, image-to-video, text-to-video, video-editing, or an exact catalog type")
     parser.add_argument("--check-model", metavar="MODEL_ID_OR_NAME", help="check whether one model is present in the live catalog")
     parser.add_argument("--check-price", metavar="MODEL_ID_OR_NAME", help="check base price and account discount; combine with --input-json for a request-specific quote")
     parser.add_argument("--model-schema", metavar="MODEL_ID_OR_NAME", help="print required/optional input schema for a catalog model")
@@ -1124,6 +1375,28 @@ def run_mcp_server() -> None:
             return f"ERROR WaveSpeed video catalog: {exc}"
 
     @server.tool()
+    def wavespeed_list_image_to_video_models(effective_prices: bool = False) -> str:
+        """List every Image-to-Video endpoint returned by the live /models catalog, with prices and schema hints."""
+        key = get_api_key()
+        try:
+            models = list_models(key, "image-to-video", effective_prices)
+            rows = [f"WaveSpeed Image-to-Video catalog ({len(models)} endpoints):"]
+            for model in sorted(models, key=lambda x: (sort_price(x, effective_prices), model_display_name(x).lower())):
+                price = model.get("_effective_price") if effective_prices else None
+                if price is None:
+                    price = model.get("base_price")
+                first_fields, last_fields, options = _i2v_schema_hints(model)
+                rows.append(
+                    f"{fmt_usd(price)} | {model_display_name(model)} | {model.get('model_id')}"
+                    f" | image={first_fields} | last={last_fields} | resolution/duration={options}"
+                )
+            rows.append("For exact request pricing, call wavespeed_check_model_price with input_json containing actual resolution/duration parameters.")
+            return "\n".join(rows)
+        except Exception as exc:
+            return f"ERROR WaveSpeed I2V catalog: {exc}"
+
+
+    @server.tool()
     def wavespeed_list_video_editing_models() -> str:
         """Show the 25 curated video-editing/swap/post-production model IDs and live availability for this API key."""
         key = get_api_key()
@@ -1139,6 +1412,36 @@ def run_mcp_server() -> None:
             return "\n".join(rows)
         except Exception as exc:
             return f"ERROR WaveSpeed curated video catalog: {exc}"
+
+    @server.tool()
+    def wavespeed_list_video_upscalers(effective_prices: bool = False) -> str:
+        """List the 15 curated WaveSpeed video-upscaler endpoints with current catalog availability and dated public price snapshots."""
+        key = get_api_key()
+        try:
+            models = fetch_models(key)
+            by_id = {str(m.get("model_id") or ""): m for m in models}
+            rows = [f"WaveSpeed video upscalers — public snapshot {VIDEO_UPSCALER_PRICE_SNAPSHOT_DATE} (USD/second)"]
+            for item in sorted(VIDEO_UPSCALER_CATALOG, key=lambda row: row["collection_from_price"]):
+                model = by_id.get(item["model_id"])
+                api_base = model.get("base_price") if model else None
+                account_price = ""
+                if effective_prices and model:
+                    try:
+                        price_data = fetch_base_or_effective_price(key, item["model_id"])
+                        account_price = price_data.get("discounted_price", price_data.get("price", ""))
+                    except Exception:
+                        account_price = "lookup-error"
+                rows.append(
+                    f"{'FOUND' if model else 'NOT IN CATALOG'} | from {fmt_usd(item['collection_from_price'])}/s"
+                    f" | page base {fmt_usd(item['playground_base_price'])}/s"
+                    f" | API base {fmt_usd(api_base) if api_base is not None else 'n/a'}"
+                    f" | account {fmt_usd(account_price) if isinstance(account_price, (int, float, str)) and account_price != '' and account_price != 'lookup-error' else account_price or 'n/a'}"
+                    f" | {item['name']} | {item['model_id']} | {item['url']}"
+                )
+            rows.append("Prices vary by request inputs; use wavespeed_check_model_price with the exact model input for a quote.")
+            return "\n".join(rows)
+        except Exception as exc:
+            return f"ERROR WaveSpeed video-upscaler catalog: {exc}"
 
     @server.tool()
     def wavespeed_search_models(query: str = "", category: str = "all") -> str:
@@ -1279,7 +1582,7 @@ def run_mcp_server() -> None:
         no_download: bool = False,
         timeout_seconds: int = 3600,
     ) -> str:
-        """Run any schema-compatible WaveSpeed video editing/swap model. video_file is one local clip (legacy); video_files_json is a JSON array for models such as Auto Clip; reference_images_json is a JSON array of images; uploads_json maps extra schema fields (audio, masks, reference files) to one path or an array of paths."""
+        """Run any schema-compatible WaveSpeed video or image-to-video model. For I2V, pass the starting frame in reference_images_json and the model ID; for editors, pass video_file/video_files_json. uploads_json maps extra schema media fields (end frames, audio, masks) to local paths."""
         key = get_api_key()
         try:
             reference_images = json.loads(reference_images_json or "[]")
@@ -1310,13 +1613,41 @@ def run_mcp_server() -> None:
             return f"ERROR WaveSpeed video generation: {exc}"
 
     @server.tool()
+    def wavespeed_generate_image_to_video(
+        model_id: str,
+        first_image_file: str,
+        last_image_file: str = "",
+        prompt: str = "",
+        input_json: str = "",
+        output_dir: str = "results/",
+        no_download: bool = False,
+        timeout_seconds: int = 3600,
+    ) -> str:
+        """Generate an I2V clip from a local first frame and optional last frame. Model input fields are read from the live schema."""
+        key = get_api_key()
+        try:
+            return generate_image(
+                key=key, model_id=model_id, prompt=prompt, input_json=input_json,
+                source_files=[first_image_file], last_image_file=last_image_file,
+                output_dir=output_dir, no_download=no_download,
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception as exc:
+            return f"ERROR WaveSpeed image-to-video generation: {exc}"
+
+
+    @server.tool()
     def wavespeed_image_agent_guidance() -> str:
         """Explain how to choose WaveSpeed image/video models and pass references."""
         return (
             "WaveSpeed media agent guidance:\n"
             "- T2I uses a text-to-image model and a prompt.\n"
             "- I2I uses --source for local source/reference image(s).\n"
+            "- I2V: call wavespeed_list_image_to_video_models; generate with wavespeed_generate_image_to_video (first frame + optional last frame).\n"
+            "- CLI I2V: --model MODEL_ID --source first.jpg --last-image last.jpg --prompt 'motion'.\n"
             "- Video editing / character swap uses --video for one or more source clips and --source for reference images.\n"
+            "- Video upscale: use any ID from VIDEO_UPSCALER_CATALOG with the video_file argument / --video; inspect the live schema first.\n"
+            "- Current public upscaler price snapshot: wavespeed_list_video_upscalers; check exact input cost with wavespeed_check_model_price.\n"
             "- Array-valued source fields (for example Auto Clip `videos`) are populated automatically when the schema declares an array.\n"
             "- Use repeated --upload FIELD=PATH for audio references, mask images, and any extra schema media fields.\n"
             "- Check the live request_schema before generation; use input_json for model-specific fields such as roles/audio options.\n"
@@ -1334,6 +1665,9 @@ def main() -> int:
     if args.show_price_snapshot:
         print_price_snapshot()
         return 0
+    if args.show_video_upscaler_prices:
+        print_video_upscaler_catalog()
+        return 0
     if args.show_agent_guidance:
         print_ai_guidance()
         return 0
@@ -1345,7 +1679,7 @@ def main() -> int:
             print(f"\nERROR: {exc}", file=sys.stderr)
             return 1
     wants_discovery = any((
-        args.list_image_models, args.list_text_to_image, args.list_image_to_image, args.list_video_models, args.list_video_editing_models,
+        args.list_image_models, args.list_text_to_image, args.list_image_to_image, args.list_video_models, args.list_image_to_video, args.list_text_to_video, args.list_all_models, args.list_video_editing_models, args.list_video_upscalers,
         args.export_prices, args.search_model, args.check_model, args.check_price,
         args.model_schema, args.export_models,
     ))
@@ -1379,7 +1713,7 @@ def main() -> int:
                         "Gunakan --search-model untuk mencari model yang benar."
                     )
                 has_quote_inputs = bool(
-                    args.input_json or args.prompt or args.source or args.video or args.upload or args.aspect or args.resolution
+                    args.input_json or args.prompt or args.source or args.last_image or args.video or args.upload or args.aspect or args.resolution
                     or args.output_format or args.background or args.seed is not None
                     or args.num_images is not None
                 )
@@ -1400,6 +1734,8 @@ def main() -> int:
                         num_images=args.num_images,
                         video_file=args.video or None,
                         video_field=args.video_field or None,
+                        last_image_file=args.last_image or None,
+                        last_image_field=args.last_image_field or None,
                         upload_assignments=args.upload,
                     )
                 price_data = estimate_price(key, str(model.get("model_id")), quote_input)
@@ -1448,6 +1784,18 @@ def main() -> int:
                 print_video_editing_catalog(live_models)
                 return 0
 
+            if args.list_video_upscalers:
+                live_models = fetch_models(key)
+                print_video_upscaler_catalog(live_models, effective_prices=args.effective_prices, api_key=key)
+                return 0
+
+            if args.list_image_to_video:
+                models = list_models(key, "image-to-video", effective_prices=args.effective_prices)
+                print_image_to_video_catalog(models, args.effective_prices)
+                if args.export_prices:
+                    print(f"\nCSV tersimpan: {export_prices_csv(models, args.export_prices, args.effective_prices)}")
+                return 0
+
             category = "all"
             if args.list_text_to_image:
                 category = "text-to-image"
@@ -1455,6 +1803,10 @@ def main() -> int:
                 category = "image-to-image"
             elif args.list_video_models:
                 category = "video"
+            elif args.list_text_to_video:
+                category = "text-to-video"
+            elif args.list_all_models:
+                category = "catalog"
             models = list_models(key, category, effective_prices=args.effective_prices)
             print_model_catalog(models, args.effective_prices)
             if args.export_prices:
@@ -1464,7 +1816,7 @@ def main() -> int:
             print(f"\nERROR: {exc}", file=sys.stderr)
             return 1
     if not args.model:
-        parser.error("Gunakan --model untuk generasi, --list-image-models/--list-video-models/--list-video-editing-models untuk katalog, --search-model untuk pencarian, atau --check-model/--check-price/--model-schema untuk pemeriksaan model.")
+        parser.error("Gunakan --model untuk generasi, --list-image-models/--list-image-to-video/--list-video-models/--list-all-models/--list-video-editing-models/--list-video-upscalers untuk katalog, --show-video-upscaler-prices untuk snapshot harga, --search-model untuk pencarian, atau --check-model/--check-price/--model-schema untuk pemeriksaan model.")
     try:
         key = get_api_key(args.api_key)
         generate_image(
@@ -1476,6 +1828,8 @@ def main() -> int:
             source_field=args.source_field or "",
             video_file=args.video or [],
             video_field=args.video_field or "",
+            last_image_file=args.last_image or "",
+            last_image_field=args.last_image_field or "",
             upload_assignments=args.upload,
             output_dir=args.out,
             no_download=args.no_download,

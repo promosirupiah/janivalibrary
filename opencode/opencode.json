@@ -2576,38 +2576,6 @@
             }
           }
         },
-        "ling-3-0-flash-antdigital-fp8": {
-          "name": "Ling 3.0 Flash | TEXT ONLY | Ant Digital FP8 | OUTPUT $0.063/1M",
-          "modelID": "inclusionai/ling-3.0-flash",
-          "limit": {
-            "context": 262144,
-            "output": 32768
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.021,
-            "output": 0.063
-          },
-          "body": {
-            "provider": {
-              "only": [
-                "antdigital/fp8"
-              ],
-              "allow_fallbacks": false
-            },
-            "reasoning": {
-              "enabled": true
-            }
-          }
-        },
         "qwen-3-7-flash": {
           "name": "Qwen 3.7 Flash | Alibaba | OUTPUT $0.13/1M (tiered)",
           "modelID": "qwen/qwen3.7-flash",
@@ -2676,38 +2644,6 @@
             }
           }
         },
-        "ling-3-0-tiny": {
-          "name": "Ling 3.0 Tiny | Ant Digital FP8 | OUTPUT $0.045/1M",
-          "modelID": "inclusionai/ling-3.0-tiny",
-          "limit": {
-            "context": 262144,
-            "output": 250000
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.015,
-            "output": 0.045
-          },
-          "body": {
-            "reasoning": {
-              "enabled": true
-            },
-            "provider": {
-              "only": [
-                "antdigital/fp8"
-              ],
-              "allow_fallbacks": false
-            }
-          }
-        },
         "llama-3-1-8b-instruct": {
           "name": "Llama 3.1 8B Instruct | DeepInfra FP8 | OUTPUT $0.04/1M",
           "modelID": "meta-llama/llama-3.1-8b-instruct",
@@ -2738,7 +2674,7 @@
           }
         },
         "glm-5-3-flash": {
-          "name": "GLM 5.3 Flash | Relace | CODING | INPUT $0.0356 / OUTPUT $0.0815 per 1M",
+          "name": "GLM 5.3 Flash | Wafer | CODING | INPUT $0.042 / OUTPUT $0.184 per 1M",
           "modelID": "z-ai/glm-5.3-flash",
           "limit": {
             "context": 1048576,
@@ -2756,53 +2692,19 @@
             ]
           },
           "cost": {
-            "input": 0.0356,
-            "output": 0.0815
+            "input": 0.042,
+            "output": 0.184
           },
           "body": {
             "provider": {
               "only": [
-                "relace"
+                "wafer"
               ],
               "allow_fallbacks": false,
               "sort": "price"
             },
             "reasoning": {
               "enabled": true
-            }
-          }
-        },
-        "muse-spark-1-3-contributor": {
-          "name": "Muse Spark 1.3 Contributor | Meta | OUTPUT $0.20/1M",
-          "modelID": "meta/muse-spark-1.3-contributor",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "video"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.1,
-            "output": 0.2
-          },
-          "body": {
-            "reasoning": {
-              "enabled": true
-            },
-            "provider": {
-              "only": [
-                "meta"
-              ],
-              "allow_fallbacks": false
             }
           }
         },
@@ -2899,72 +2801,6 @@
             "provider": {
               "only": [
                 "coreweave"
-              ],
-              "allow_fallbacks": false
-            },
-            "reasoning": {
-              "enabled": true
-            }
-          }
-        },
-        "ling-3-0-flash-deepinfra-fp4": {
-          "name": "Ling 3.0 Flash | TEXT ONLY | DeepInfra FP4 | OUTPUT $0.18/1M",
-          "modelID": "inclusionai/ling-3.0-flash",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.06,
-            "output": 0.18
-          },
-          "body": {
-            "provider": {
-              "only": [
-                "deepinfra/fp4"
-              ],
-              "allow_fallbacks": false
-            },
-            "reasoning": {
-              "enabled": true
-            }
-          }
-        },
-        "ling-3-0-flash-vl-deepinfra-fp4": {
-          "name": "Ling 3.0 Flash VL | VISION | DeepInfra FP4 | OUTPUT $0.18/1M",
-          "modelID": "inclusionai/ling-3.0-flash-vl",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "video"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "cost": {
-            "input": 0.06,
-            "output": 0.18
-          },
-          "body": {
-            "provider": {
-              "only": [
-                "deepinfra/fp4"
               ],
               "allow_fallbacks": false
             },
@@ -3377,7 +3213,7 @@
           }
         },
         "gemini-4-argon": {
-          "name": "Google Gemini 4 Argon | OUTPUT $10/1M",
+          "name": "Google Gemini 4 Argon | OUTPUT $20/1M",
           "modelID": "google/gemini-4-argon",
           "limit": {
             "context": 1048576,
@@ -3404,8 +3240,8 @@
             }
           },
           "cost": {
-            "input": 2.0,
-            "output": 10.0
+            "input": 4.0,
+            "output": 20.0
           },
           "body": {
             "reasoning": {
@@ -3414,7 +3250,7 @@
           }
         },
         "gemini-4-carbon": {
-          "name": "Google Gemini 4 Carbon | OUTPUT $10/1M",
+          "name": "Google Gemini 4 Carbon | OUTPUT $20/1M",
           "modelID": "google/gemini-4-carbon",
           "limit": {
             "context": 1048576,
@@ -3441,8 +3277,8 @@
             }
           },
           "cost": {
-            "input": 2.0,
-            "output": 10.0
+            "input": 4.0,
+            "output": 20.0
           },
           "body": {
             "reasoning": {
@@ -3489,7 +3325,7 @@
           }
         },
         "gemini-pro-latest": {
-          "name": "Google Gemini Pro Latest (alias) | OUTPUT $10/1M",
+          "name": "Google Gemini Pro Latest (alias) | OUTPUT $20/1M",
           "modelID": "~google/gemini-pro-latest",
           "limit": {
             "context": 1048576,
@@ -3516,8 +3352,8 @@
             }
           },
           "cost": {
-            "input": 2.0,
-            "output": 10.0
+            "input": 4.0,
+            "output": 20.0
           },
           "body": {
             "reasoning": {
@@ -3788,7 +3624,7 @@
           }
         },
         "inkling-2-mini-chutes": {
-          "name": "Inkling 2 Mini | Chutes | CODING AGENT | INPUT $0.0241 / OUTPUT $0.0965 per 1M",
+          "name": "Inkling 2 Mini | Darkbloom NVFP4 | CODING AGENT | INPUT $0.02475 / OUTPUT $0.099 per 1M",
           "modelID": "thinkingmachines/inkling-2-mini",
           "limit": {
             "context": 1048576,
@@ -3805,13 +3641,13 @@
             ]
           },
           "cost": {
-            "input": 0.0241,
-            "output": 0.0965
+            "input": 0.02475,
+            "output": 0.099
           },
           "body": {
             "provider": {
               "only": [
-                "chutes"
+                "darkbloom/nvfp4"
               ],
               "allow_fallbacks": false,
               "sort": "price"
@@ -3887,8 +3723,8 @@
           }
         },
         "muse-ember-1-1-meta": {
-          "name": "Muse Ember 1.1 | Meta | CODING SUBTASK / EXECUTION | INPUT $0.07 / OUTPUT $0.35 per 1M",
-          "modelID": "meta/muse-ember-1.1",
+          "name": "Muse Ember | Meta | CODING SUBTASK / EXECUTION | INPUT $0.10 / OUTPUT $0.50 per 1M",
+          "modelID": "meta/muse-ember",
           "limit": {
             "context": 1048576,
             "output": 65536
@@ -3905,8 +3741,8 @@
             ]
           },
           "cost": {
-            "input": 0.07,
-            "output": 0.35
+            "input": 0.1,
+            "output": 0.5
           },
           "body": {
             "provider": {
